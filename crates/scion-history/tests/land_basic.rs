@@ -703,6 +703,31 @@ async fn landed_unique_violation_is_retried_then_already_landed() {
     assert_eq!(env.log(&main()).await.len() as u64, landed.version);
 }
 
+/// A peer lands the same source after Resolving, before Checking. A successful response
+/// must not pair the new landed entry with a tip that predates it.
+#[tokio::test]
+async fn concurrent_same_source_returns_a_consistent_tip() {
+    let env = env().await;
+    let x = env.commit(env.root, "x.txt", "x\n", 10).await;
+    env.land(x).await.unwrap();
+    let old = env.main_row().await;
+    let b = env.commit(env.root, "b.txt", "b\n", 2).await;
+    let first = env.land(b).await.unwrap();
+    env.observer.take();
+
+    *env.contended.stale_ref_once.lock() = Some(old);
+    let retry = env.land(b).await.unwrap();
+    assert_eq!(retry, first);
+    assert_eq!(
+        env.observer.take(),
+        vec![
+            (1, LandAttemptOutcome::LandedConflict),
+            (2, LandAttemptOutcome::Idempotent)
+        ]
+    );
+    assert_eq!(env.log(&main()).await.len() as u64, first.version);
+}
+
 /// A `landed` unique violation caused by a concurrent land of the SAME source: the retry finds
 /// the recorded row and returns it (idempotent), without a second ref version.
 #[tokio::test]

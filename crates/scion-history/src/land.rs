@@ -6,7 +6,7 @@
 //! one strong `changeset_children` read per stack member; independent of how far behind the tip
 //! the stack's base is), one `get_landed` per stack member, the rebases, and one `cas_ref`.
 //! No lock or lease is ever taken: progress depends only on the single-row CAS, and a lost race
-//! (`VersionMismatch` or a `landed` unique violation) backs off with full jitter and starts over
+//! (`VersionMismatch` or a concurrent `landed` row) backs off with full jitter and starts over
 //! at `Resolving`, re-reading the ref AND the policy.
 
 use crate::history::History;
@@ -103,7 +103,7 @@ impl History {
     /// 5. `Committing`: one `cas_ref(Version(v))` writing the ref, the `ref_log` row and the
     ///    `landed` rows. Checkpoint `land.after_commit`.
     ///
-    /// A version mismatch or a `landed` unique violation backs off with full jitter between
+    /// A version mismatch or a concurrent `landed` row backs off with full jitter between
     /// `backoff_base` and `backoff_max` and retries; after `max_attempts` the land fails
     /// UNAVAILABLE/land_contention (retryable) and the ref is unchanged. Every attempt is
     /// reported to the configured [`crate::LandObserver`] with its elapsed time.
@@ -143,7 +143,7 @@ impl History {
                         ref_name = req.ref_name.as_str(),
                         attempt,
                         outcome = ?outcome,
-                        "land attempt lost the CAS race; retrying"
+                        "land attempt detected a concurrent update"
                     );
                     if attempt < max_attempts {
                         let delay =
@@ -176,7 +176,7 @@ impl History {
         Err(ScionError::unavailable(
             subcode::LAND_CONTENTION,
             format!(
-                "land onto {} lost the ref CAS {max_attempts} times",
+                "land onto {} encountered contention {max_attempts} times",
                 req.ref_name.as_str()
             ),
         ))
@@ -222,6 +222,11 @@ impl History {
         let mut pending = Vec::new();
         for (m, row) in stack.iter().zip(rows) {
             match row {
+                // A peer landed this source between get_ref and get_landed. Restart
+                // before pairing its result with an older tip or rebasing a stale stack.
+                Some(l) if l.source == m.id && l.version > version => {
+                    return Ok(Step::Retry(LandAttemptOutcome::LandedConflict));
+                }
                 Some(l) if l.source == m.id => recorded.push(LandedEntry {
                     change_id: l.change_id,
                     source: l.source,

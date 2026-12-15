@@ -39,6 +39,8 @@ pub struct ContendedMeta {
     pub forced_mismatches: AtomicU32,
     pub cas_calls: AtomicU32,
     pub landed_blind: AtomicU32,
+    /// Replay one earlier read to simulate a land between get_ref and get_landed.
+    pub stale_ref_once: Mutex<Option<RefRow>>,
 }
 
 /// Decrement `n` unless it is 0 (`u32::MAX` = forever); true when it was positive.
@@ -58,6 +60,7 @@ impl ContendedMeta {
             forced_mismatches: AtomicU32::new(0),
             cas_calls: AtomicU32::new(0),
             landed_blind: AtomicU32::new(0),
+            stale_ref_once: Mutex::new(None),
         }
     }
 
@@ -129,6 +132,10 @@ impl MetaStore for ContendedMeta {
         self.inner.commit_changeset(b).await
     }
     async fn get_ref(&self, name: &RefName) -> Result<Option<RefRow>> {
+        if let Some(row) = self.stale_ref_once.lock().take() {
+            assert_eq!(&row.name, name);
+            return Ok(Some(row));
+        }
         self.inner.get_ref(name).await
     }
     async fn list_refs(&self) -> Result<Vec<RefRow>> {
