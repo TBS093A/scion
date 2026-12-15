@@ -67,6 +67,40 @@ fn skip_on_long_chain() {
 }
 
 #[test]
+fn merge_bases_match_pairwise_definition_on_small_dags() {
+    // All 64 subsets of the six possible edges in a four-node ordered DAG.
+    for mask in 0..64 {
+        let mut r = MRepo::new();
+        let mut bit = 1;
+        for child in 0..4 {
+            let mut parents = Vec::new();
+            for parent in 0..child {
+                if mask & bit != 0 {
+                    parents.push(parent);
+                }
+                bit <<= 1;
+            }
+            r.commit(&parents, MTree::new());
+        }
+        for a in 0..4 {
+            for b in 0..4 {
+                let common: Vec<_> = r
+                    .ancestors(a)
+                    .intersection(&r.ancestors(b))
+                    .copied()
+                    .collect();
+                let expected: Vec<_> = common
+                    .iter()
+                    .copied()
+                    .filter(|&c| !common.iter().any(|&d| d != c && r.is_ancestor(c, d)))
+                    .collect();
+                assert_eq!(r.merge_bases(a, b), expected, "mask={mask}, a={a}, b={b}");
+            }
+        }
+    }
+}
+
+#[test]
 fn criss_cross_gives_two_merge_bases() {
     let mut r = MRepo::new();
     let c0 = r.commit(&[], MTree::new());

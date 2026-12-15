@@ -162,10 +162,12 @@ impl MRepo {
         let aa = self.ancestors(a);
         let bb = self.ancestors(b);
         let common: Vec<usize> = aa.intersection(&bb).copied().collect();
+        // Common ancestors are closed under taking parents. Every non-base is
+        // therefore a direct parent of some common ancestor, even on a long path.
+        let parents: BTreeSet<_> = common.iter().flat_map(|&c| self.parents(c)).collect();
         common
-            .iter()
-            .copied()
-            .filter(|&c| !common.iter().any(|&d| d != c && self.is_ancestor(c, d)))
+            .into_iter()
+            .filter(|c| !parents.contains(c))
             .collect()
     }
 
