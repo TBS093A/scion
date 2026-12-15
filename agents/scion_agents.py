@@ -330,6 +330,12 @@ def server(pool):
         """Apply a reviewed patch to a clean managed target. Does not commit or push."""
         return pool.bridge(source, target, sha256)
 
+    @mcp.tool()
+    def run_status() -> dict[str, Any]:
+        """Read progress, checks and provider-reported usage for this orchestration root."""
+        path = pool.root / ".run.json"
+        return json.loads(path.read_text()) if path.exists() else {"state": "idle"}
+
     register(mcp, pool.coordinator)
     return mcp
 

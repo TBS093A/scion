@@ -1,0 +1,431 @@
+"""Plan and run a reviewed task graph in isolated Git worktrees on one host."""
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import signal
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+from coordinator import scope
+from scion_agents import Pool, run, valid
+
+
+def check_argv(argv):
+    if (
+        not isinstance(argv, list)
+        or not argv
+        or not all(isinstance(s, str) and s for s in argv)
+    ):
+        raise ValueError("Expected a nonempty argument vector")
+
+
+def command(argv, work, prompt, log, timeout):
+    check_argv(argv)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "SCION_"))}
+    with (
+        log.open("xb") as out,
+        log.with_suffix(".err").open("xb") as err,
+        subprocess.Popen(
+            argv,
+            cwd=work,
+            stdin=subprocess.PIPE,
+            stdout=out,
+            stderr=err,
+            start_new_session=True,
+            env=env,
+        ) as proc,
+    ):
+        try:
+            proc.communicate(prompt.encode(), timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(
+                f"Command timed out after {timeout}s, see {log}"
+            ) from None
+        finally:
+            if proc.returncode is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        if proc.returncode:
+            raise RuntimeError(
+                f"Exit {proc.returncode}, see {log} and {log.with_suffix('.err')}"
+            )
+
+
+def usage(log):
+    """Report only provider-supplied metrics. Missing cost is unknown."""
+    stats = {}
+    if log.exists():
+        with log.open(errors="replace") as stream:
+            for line in stream:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                tokens = event.get("usage")
+                if isinstance(tokens, dict):
+                    for key in ("input_tokens", "output_tokens", "cached_input_tokens"):
+                        n = tokens.get(key)
+                        if type(n) is int and n >= 0:
+                            stats[key] = stats.get(key, 0) + n
+                usd = event.get("total_cost_usd")
+                if type(usd) in (float, int) and math.isfinite(usd) and usd >= 0:
+                    stats["cost_usd"] = usd
+    return stats
+
+
+def invoke(spec, work, prompt, log, timeout, planning=False):
+    driver = spec["driver"]
+    model = ["--model", spec["model"]] if spec.get("model") else []
+    answer = log.with_suffix(".answer")
+    if driver in ("codex", "local"):
+        argv = [
+            "codex",
+            "exec",
+            "--json",
+            "--sandbox",
+            "read-only" if planning else "workspace-write",
+            *model,
+            "-o",
+            str(answer),
+        ]
+        if driver == "local":
+            argv += ["--oss", "--local-provider", spec.get("provider", "ollama")]
+        argv += ["-"]
+    elif driver == "claude":
+        cli = Path.home() / ".local/bin/claude"
+        argv = [
+            str(cli) if cli.is_file() else "claude",
+            "-p",
+            "--output-format",
+            "json",
+            "--tools",
+            "Read,Glob,Grep" if planning else "Read,Glob,Grep,Edit,Write",
+            *model,
+        ]
+        if not planning:
+            argv += ["--permission-mode", "acceptEdits"]
+        if "max_budget_usd" in spec:
+            argv += ["--max-budget-usd", str(spec["max_budget_usd"])]
+    elif driver == "command":
+        argv = spec["argv"]
+    else:
+        raise ValueError("Unknown driver")
+    command(argv, work, prompt, log, timeout)
+    if driver == "claude":
+        result = json.loads(log.read_text())
+        if result.get("is_error"):
+            raise RuntimeError(f"Claude failed, see {log}")
+        return result["result"]
+    if planning:
+        return (answer if driver != "command" else log).read_text()
+
+
+def validate(plan, config):
+    if not isinstance(plan, list) or not 1 <= len(plan) <= 100:
+        raise ValueError("Expected 1 to 100 tasks")
+    checks = config["checks"]
+    if not isinstance(checks, list) or not 1 <= len(checks) <= 5:
+        raise ValueError("Configure 1 to 5 verification commands")
+    for check in checks:
+        check_argv(check)
+    seen = set()
+    for t in plan:
+        if not isinstance(t, dict) or set(t) - {
+            "id",
+            "title",
+            "paths",
+            "depends_on",
+            "worker",
+        }:
+            raise ValueError("Unexpected task fields")
+        key = valid(t["id"])
+        deps = t.get("depends_on", [])
+        if (
+            key.startswith("verify-")
+            or key in seen
+            or not isinstance(deps, list)
+            or any(d not in seen for d in deps)
+        ):
+            raise ValueError(
+                "Use unique IDs without the verify- prefix and list prerequisites first"
+            )
+        if (
+            not isinstance(t["paths"], list)
+            or not t["title"].strip()
+            or len(t["title"]) > 500
+        ):
+            raise ValueError("Declare paths and a task title up to 500 characters")
+        scope(t["paths"])
+        if t["worker"] not in config["workers"]:
+            raise ValueError("Unknown worker")
+        spec = config["workers"][t["worker"]]
+        if spec["driver"] == "command":
+            check_argv(spec["argv"])
+        elif spec["driver"] not in ("codex", "local", "claude"):
+            raise ValueError("Unknown driver")
+        seen.add(key)
+
+
+def plan_goal(goal, config, repo, root, timeout):
+    workers = {key: spec.get("role", key) for key, spec in config["workers"].items()}
+    prompt = f"""Inspect this project without editing it. Decompose the goal into small changes.
+Return only a JSON array with 1-100 tasks in dependency order. Each task must produce
+a file change, pass checks when integrated, and follow this shape:
+{{"id":"short-id","title":"actionable instructions up to 500 characters",
+"paths":["src/module"],"depends_on":[],"worker":"worker-key"}}.
+Use literal repo-relative files or directories, no globs. IDs use letters, digits,
+underscores and hyphens, start alphanumeric and are at most 63 characters.
+Workers by key and role: {json.dumps(workers)}
+Goal: {goal}"""
+    log = root / "planner.log"
+    raw = invoke(config["planner"], repo, prompt, log, timeout, planning=True)
+    plan = json.loads(raw)
+    validate(plan, config)
+    (root / "plan.json").write_text(json.dumps(plan, indent=2) + "\n")
+    return {"plan": str(root / "plan.json"), "usage": usage(log)}
+
+
+class Orchestrator:
+    def __init__(self, pool, config, jobs, timeout):
+        self.pool = pool
+        self.config = config
+        self.jobs = jobs
+        self.timeout = timeout
+        self.root = pool.root
+        self.queue = pool.coordinator
+        self.status = {"state": "starting", "tasks": {}, "started_at": time.time()}
+
+    def save(self):
+        costs = [
+            t["usage"]["cost_usd"]
+            for t in self.status["tasks"].values()
+            if "cost_usd" in t.get("usage", {})
+        ]
+        self.status["reported_cost_usd"] = sum(costs) if costs else None
+        self.status["workers_reporting_cost"] = len(costs)
+        tmp = self.root / ".run.tmp"
+        tmp.write_text(json.dumps(self.status, indent=2) + "\n")
+        tmp.replace(self.root / ".run.json")
+
+    def launch(self, task, path):
+        key = task["id"]
+        log = self.root / (key + ".log")
+        prompt = f"""Implement this task in the current checkout. Do not commit or push.
+Edit only these paths: {json.dumps(task["paths"])}. Dependencies are already in HEAD.
+Task: {task["title"]}"""
+        started = time.monotonic()
+        result = {}
+        try:
+            invoke(
+                self.config["workers"][task["worker"]], path, prompt, log, self.timeout
+            )
+            patch = self.pool.bridge(key)
+            for file in patch["files"]:
+                if not any(
+                    file == p or file.startswith(p + "/") for p in task["paths"]
+                ):
+                    raise ValueError(f"Edit outside declared scope: {file}")
+            result.update({k: v for k, v in patch.items() if k != "applied"})
+        except (
+            OSError,
+            RuntimeError,
+            ValueError,
+            KeyError,
+            subprocess.SubprocessError,
+        ) as e:
+            result["error"] = str(e)
+        result["usage"] = usage(log)
+        result["worker_seconds"] = round(time.monotonic() - started, 3)
+        return result
+
+    def integrate(self, task, head, result, number):
+        key = task["id"]
+        work = Path(
+            self.pool.create(f"verify-{number}", "Integration check", "git", head)[
+                "path"
+            ]
+        )
+
+        def git(*args, data=None):
+            return run("git", *args, cwd=work, data=data).decode().strip()
+
+        data = Path(result["patch"]).read_bytes()
+        if hashlib.sha256(data).hexdigest() != result["sha256"]:
+            raise ValueError("Patch changed before verification")
+        git("apply", "--index", "--whitespace=nowarn", data=data)
+        tree = git("write-tree")
+        result["checks_passed"] = 0
+        for i, check in enumerate(self.config["checks"]):
+            command(check, work, "", self.root / f"{key}.check-{i}.log", self.timeout)
+            if git("write-tree") != tree or git("diff", "--name-only"):
+                raise RuntimeError("Checks changed the candidate")
+            result["checks_passed"] += 1
+            self.save()
+        return git("commit-tree", tree, "-p", head, "-m", f"{key}: {task['title']}")
+
+    def execute(self, plan, base, name):
+        validate(plan, self.config)
+        ref = "refs/heads/agents/" + valid(name)
+        head = (
+            run(
+                "git",
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                base + "^{commit}",
+                cwd=self.pool.repo,
+            )
+            .decode()
+            .strip()
+        )
+        if run("git", "for-each-ref", "--format=%(refname)", ref, cwd=self.pool.repo):
+            raise ValueError("Integration branch already exists")
+        self.status.update(state="running", base=head, ref=ref)
+        pending = {t["id"]: t for t in plan}
+        records = self.status["tasks"]
+        leases = {}
+        try:
+            for t in plan:
+                self.queue.create(t["id"], t["title"], t["paths"], t.get("depends_on"))
+                records[t["id"]] = {"state": "waiting", "worker": t["worker"]}
+            self.save()
+            with ThreadPoolExecutor(max_workers=self.jobs) as executor:
+                while pending:
+                    wave = []
+                    for key, task in pending.items():
+                        # Recompute after each reservation to skip newly blocked paths.
+                        board = self.queue.board()["tasks"]
+                        if next(t["state"] for t in board if t["id"] == key) != "ready":
+                            continue
+                        self.pool.create(key, task["title"], "git", head)
+                        claim = self.queue.claim(key, task["worker"], key, ttl=86400)
+                        if not claim["claimed"]:
+                            raise RuntimeError("Reservation changed")
+                        leases[key] = claim["lease"]
+                        records[key].update(
+                            state="running", base=head, started_at=time.time()
+                        )
+                        wave.append(key)
+                        if len(wave) == self.jobs:
+                            break
+                    if not wave:
+                        raise RuntimeError("No runnable tasks")
+                    self.save()
+                    workers = {
+                        executor.submit(
+                            self.launch, pending[key], self.root / key / "work"
+                        ): key
+                        for key in wave
+                    }
+                    for future in as_completed(workers):
+                        key = workers[future]
+                        result = future.result()
+                        records[key].update(result)
+                        records[key]["state"] = (
+                            "failed" if "error" in result else "prepared"
+                        )
+                        self.save()
+                    if any("error" in records[k] for k in wave):
+                        raise RuntimeError("Worker failed. Inspect task errors.")
+                    for key in wave:
+                        entry = records[key]
+                        entry["state"] = "testing"
+                        self.save()
+                        head = self.integrate(
+                            pending[key], head, entry, len(plan) - len(pending)
+                        )
+                        self.queue.update(key, leases[key], "complete", note=head)
+                        del leases[key], pending[key]
+                        entry.update(state="tested", commit=head)
+                        self.save()
+            run("git", "update-ref", ref, head, "0" * len(head), cwd=self.pool.repo)
+            self.status.update(state="complete", head=head)
+        except (Exception, KeyboardInterrupt) as e:
+            self.status.update(state="failed", error=str(e))
+            for key, token in leases.items():
+                if records[key]["state"] == "testing":
+                    records[key].update(state="failed", error=str(e))
+                elif records[key]["state"] != "failed":
+                    records[key]["state"] = "released"
+                try:
+                    self.queue.update(key, token, "release", note="Run failed")
+                except ValueError:
+                    pass
+            raise
+        finally:
+            self.status["finished_at"] = time.time()
+            self.save()
+        return self.status
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", type=Path, required=True)
+    parser.add_argument(
+        "--root", type=Path, required=True, help="Fresh directory outside repo"
+    )
+    parser.add_argument("--config", type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--goal", help="Ask configured planner for a draft")
+    mode.add_argument("--plan", type=Path, help="Reviewed JSON task array")
+    parser.add_argument(
+        "--accept-tested",
+        metavar="NAME",
+        help="Execute and create agents/NAME only if all checks pass",
+    )
+    parser.add_argument("--base", default="HEAD")
+    parser.add_argument("--jobs", type=int, choices=range(1, 9), default=2)
+    parser.add_argument("--timeout", type=int, default=600)
+    args = parser.parse_args()
+    if not 1 <= args.timeout <= 1200 or (
+        args.goal is not None and args.accept_tested is not None
+    ):
+        parser.error(
+            "Use a timeout of 1–1200 seconds and review a plan before execution"
+        )
+    config = json.loads(args.config.read_text())
+    repo = args.repo.resolve(strict=True)
+    root = args.root.resolve()
+    if root.is_relative_to(repo):
+        parser.error("Use a fresh root outside the repo")
+    if args.plan:
+        plan = json.loads(args.plan.read_text())
+        validate(plan, config)
+        if args.accept_tested is None:
+            print(json.dumps({"validated": len(plan), "executed": False}))
+            return
+    root.mkdir(parents=True, mode=0o700, exist_ok=False)
+    if args.goal is not None:
+        result = plan_goal(args.goal, config, repo, root, args.timeout)
+    else:
+        pool = Pool(repo, root)
+        (root / "plan.json").write_text(json.dumps(plan, indent=2) + "\n")
+        result = Orchestrator(pool, config, args.jobs, args.timeout).execute(
+            plan, args.base, args.accept_tested
+        )
+    print(json.dumps(result, indent=2))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (
+        OSError,
+        RuntimeError,
+        ValueError,
+        TypeError,
+        KeyError,
+        subprocess.SubprocessError,
+    ) as exc:
+        print(f"Orchestrator: {exc}", file=sys.stderr)
+        sys.exit(1)

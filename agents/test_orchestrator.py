@@ -1,0 +1,168 @@
+"""Offline orchestration tests with real subprocesses and temporary Git repositories."""
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from orchestrator import Orchestrator, plan_goal, validate
+from scion_agents import Pool
+
+
+def git(repo, *args):
+    return subprocess.check_output(["git", *args], cwd=repo).decode().strip()
+
+
+def script(source):
+    return {"driver": "command", "argv": [sys.executable, "-c", source]}
+
+
+def task(key, deps=None):
+    return {
+        "id": key,
+        "title": "edit " + key,
+        "worker": key,
+        "paths": [key],
+        "depends_on": deps or [],
+    }
+
+
+class RunTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.repo = self.base / "repo"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q", "-b", "main")
+        git(self.repo, "config", "user.email", "test@example.org")
+        git(self.repo, "config", "user.name", "Test")
+        git(self.repo, "commit", "-qm", "initial", "--allow-empty")
+        self.head = git(self.repo, "rev-parse", "HEAD")
+        self.pool = Pool(self.repo, self.base / "run")
+        self.config = {
+            "workers": {"a": script("open('a','w').write('a')")},
+            "checks": [[sys.executable, "-c", "assert open('a').read() == 'a'"]],
+        }
+        self.runner = Orchestrator(self.pool, self.config, 2, 10)
+
+    def test_planner_parallel_and_handoff(self):
+        plan = [task("a"), task("b"), task("c", ["a", "b"])]
+        self.config["planner"] = script(
+            "import sys; assert 'demo' in sys.stdin.read(); print("
+            + repr(json.dumps(plan))
+            + ")"
+        )
+        for key, other in [("a", "b"), ("b", "a")]:
+            self.config["workers"][key] = script(f"""
+import time,sys
+from pathlib import Path
+assert "edit {key}" in sys.stdin.read()
+Path('{key}').write_text('{key}')
+while not Path('../../{other}/work/{other}').exists():
+    time.sleep(0.02)
+print('{{"usage":{{"input_tokens":42}},"total_cost_usd":0.125}}')
+""")
+        self.config["workers"]["c"] = script(
+            "open('c','w').write(open('a').read()+open('b').read())"
+        )
+        draft = plan_goal("demo", self.config, self.repo, self.base, 10)
+        status = self.runner.execute(
+            json.loads(Path(draft["plan"]).read_text()), "HEAD", "trial"
+        )
+        self.assertEqual(status["state"], "complete")
+        self.assertEqual(status["reported_cost_usd"], 0.25)
+        self.assertEqual(status["workers_reporting_cost"], 2)
+        self.assertEqual(status["tasks"]["a"]["usage"]["input_tokens"], 42)
+        self.assertEqual(status["tasks"]["c"]["base"], status["tasks"]["b"]["commit"])
+        self.assertEqual(git(self.repo, "show", "agents/trial:c"), "ab")
+        self.assertEqual(git(self.repo, "rev-parse", "main"), self.head)
+        self.assertEqual(git(self.repo, "status", "--porcelain"), "")
+        self.assertTrue(
+            all(t["state"] == "done" for t in self.pool.coordinator.board()["tasks"])
+        )
+
+    def assert_rejected(self, plan=None):
+        with self.assertRaises(RuntimeError):
+            self.runner.execute(plan or [task("a")], "HEAD", "trial")
+        self.assertFalse(git(self.repo, "branch", "--list", "agents/trial"))
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), self.head)
+        status = json.loads((self.pool.root / ".run.json").read_text())
+        self.assertEqual(status["state"], "failed")
+        self.assertFalse(
+            any(t["state"] == "running" for t in self.pool.coordinator.board()["tasks"])
+        )
+        return status
+
+    def test_out_of_scope(self):
+        self.config["workers"]["a"] = script("open('bad','w').write('bad')")
+        self.assertIn("outside", self.assert_rejected()["tasks"]["a"]["error"])
+
+    def test_timeout(self):
+        self.runner.timeout = 1
+        self.config["workers"]["a"] = script("import time; time.sleep(30)")
+        self.assertIn("timed out", self.assert_rejected()["tasks"]["a"]["error"])
+
+    def test_failed_checks_leave_branch_unpublished(self):
+        self.config["workers"]["b"] = script("open('b','w').write('b')")
+        self.config["checks"].append(
+            [sys.executable, "-c", "import os; assert not os.path.exists('b')"]
+        )
+        result = self.assert_rejected([task("a"), task("b", ["a"])])
+        self.assertEqual(result["tasks"]["a"]["state"], "tested")
+        self.assertEqual(result["tasks"]["b"]["state"], "failed")
+
+    def test_cli_preview_and_execute(self):
+        plan = self.base / "tasks.json"
+        plan.write_text(json.dumps([task("a")]))
+        config = self.base / "config.json"
+        config.write_text(json.dumps(self.config))
+        root = self.base / "session"
+        args = [
+            sys.executable,
+            str(Path(__file__).with_name("orchestrator.py")),
+            "--repo",
+            str(self.repo),
+            "--root",
+            str(root),
+            "--config",
+            str(config),
+            "--plan",
+            str(plan),
+        ]
+        self.assertFalse(json.loads(subprocess.check_output(args))["executed"])
+        self.assertFalse(root.exists())
+        report = json.loads(subprocess.check_output([*args, "--accept-tested", "demo"]))
+        self.assertEqual(report["tasks"]["a"]["checks_passed"], 1)
+        self.assertEqual(json.loads((root / ".run.json").read_text()), report)
+        self.assertIsNone(report["reported_cost_usd"])
+        self.assertEqual(git(self.repo, "show", "agents/demo:a"), "a")
+
+    def test_check_cannot_change_candidate(self):
+        self.config["checks"].append(
+            [sys.executable, "-c", "open('a','w').write('altered')"]
+        )
+        self.assertIn("changed the candidate", self.assert_rejected()["error"])
+
+    def test_existing_branch(self):
+        git(self.repo, "branch", "agents/trial")
+        with self.assertRaises(ValueError):
+            self.runner.execute([task("a")], "HEAD", "trial")
+        self.assertEqual(git(self.repo, "rev-parse", "agents/trial"), self.head)
+
+    def test_untrusted_plan(self):
+        for plan in [
+            [task("a", ["a"])],
+            [task("a"), task("a")],
+            [task("unknown")],
+            [dict(task("a"), paths=["../b"])],
+            [dict(task("a"), argv=["true"])],
+        ]:
+            with self.assertRaises(ValueError):
+                validate(plan, self.config)
+
+
+if __name__ == "__main__":
+    unittest.main()

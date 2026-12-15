@@ -277,6 +277,7 @@ class Workspaces(unittest.TestCase):
                         "workspace_list",
                         "task_create",
                         "task_list",
+                        "run_status",
                         "task_claim",
                         "task_update",
                         "patch_preview",
@@ -304,6 +305,7 @@ class Workspaces(unittest.TestCase):
                     paths=["extra"],
                     depends_on=["first"],
                 )
+                self.assertEqual(await call("run_status"), {"state": "idle"})
                 claim = await call("task_claim", workspace="a", agent="worker")
                 self.assertTrue(claim["claimed"])
                 blocked = await call(

@@ -1,0 +1,11 @@
+{
+  "planner": {"driver": "codex"},
+  "workers": {
+    "engineer": {"driver": "codex", "role": "Implement Python agent tools"},
+    "tester": {"driver": "claude", "role": "Write regression tests", "max_budget_usd": 2}
+  },
+  "checks": [
+    ["git", "diff", "--cached", "--check"],
+    ["python", "-m", "unittest", "discover", "-s", "agents"]
+  ]
+}

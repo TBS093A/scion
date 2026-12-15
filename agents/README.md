@@ -5,6 +5,9 @@ Use it with a local Git repository, an authenticated Scion endpoint, or both.
 Agents edit files through their own filesystem tools. Give them access to the
 returned working directories on the same host.
 
+For parallel execution, dependency scheduling and tested Git branches, see the
+[Agent Orchestrator guide](ORCHESTRATOR.md).
+
 ## Start
 
 From the checkout containing this server, use Python 3.11+ and Git 2.40+.
