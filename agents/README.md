@@ -1,0 +1,88 @@
+# Scion agent workspaces
+
+This optional stdio MCP server manages working directories on a single Unix host.
+Use it with a local Git repository, an authenticated Scion endpoint, or both.
+Agents edit files through their own filesystem tools. Give them access to the
+returned working directories on the same host.
+
+## Start
+
+From the checkout containing this server, use Python 3.11+ and Git 2.40+.
+
+```sh
+python3 -m venv target/agents-env
+target/agents-env/bin/python -m pip install -r agents/requirements.txt
+./agents/run --repo "$PWD" --root "$HOME/.local/share/scion-agents/demo"
+```
+
+The last command waits for an MCP client on stdin. For everyday use, configure
+your client to launch it instead. For example, adapt these absolute paths
+to the machine running the client.
+
+```toml
+[mcp_servers.scion_agents]
+command = "/home/me/Projects/scion/agents/run"
+args = ["--repo", "/home/me/Projects/scion", "--root", "/home/me/Projects/scion-workspaces"]
+```
+
+Choose a private, initially empty root **outside** the source repository.
+Reuse it to share the registry across clients. Use a separate root per project
+and Scion endpoint. The launcher prefers the local debug build of `scion`
+and otherwise uses PATH. For native checkouts, build with
+`cargo build --locked -p scion-cli`, then follow the [login instructions](../README.md#use)
+and supply the endpoint and CA settings to the server process. Git-only
+workspaces need no Scion service.
+
+## Example session
+
+1. Call `workspace_create` with
+   `{"name":"parser","task":"Handle empty input","backend":"git","revision":"HEAD"}`.
+   Use the returned absolute `path` as the agent's working directory.
+   Each Git checkout is detached at a resolved commit. The default revision is
+   `main`. Use `backend: "scion"` for a native checkout of a Scion revision.
+2. Create a second workspace named `review` on a matching base. Edit a file in
+   `parser`. Call `workspace_list` to see changed paths and overlaps.
+   Overlaps flag identical path names across workspaces. Two edits to different
+   lines may still merge cleanly. Check per-workspace errors before relying on
+   the report.
+3. Call `patch_preview` with `{"source":"parser","target":"review"}`.
+   Inspect the local file at `patch` before applying. Omitting the target
+   only exports the patch. A supplied target must pass `git apply --check`.
+4. Call `patch_apply` with the same names and the returned `sha256`.
+   The server recomputes the patch, checks the digest and tests applicability
+   again. Changes stay unstaged in the receiving directory. Run tests there
+   and use the normal Git or Scion commands to commit and submit changes.
+
+## Scope and storage
+
+- This bridge transfers file changes including binary patches in either
+  direction. It does not synchronize refs, authorship, history, submodules
+  or Git LFS objects. For one-way history migration use `scion-import`.
+- Git snapshots include commits since creation, local edits and non-ignored
+  new files. Review patches for sensitive content. A native checkout keeps a
+  local Git snapshot of its initial files, excluding Scion metadata. Budget
+  disk space for that copy. Export native edits before committing or changing
+  the base. The adapter rejects a moved Scion base.
+- Only use trusted local repositories and agents. Separate directories prevent
+  accidental edits to another working copy. They share OS permissions and
+  Git worktrees share objects and refs. The lock serializes MCP operations
+  across processes. Pause direct edits during a transfer.
+- The server provides no shell, commit, land, push or deletion tool. Metadata,
+  snapshots and patches persist under the workspace root. After preserving
+  your work, remove a Git checkout with `git worktree remove /path/to/work`
+  from the source repository. Review and archive the corresponding workspace
+  directory outside the pool. For Scion, archive the whole workspace after
+  checking its status. A failed checkout may leave a partial directory.
+
+## Tests
+
+```sh
+target/agents-env/bin/python agents/test_agents.py -v
+SCION_AGENTS_PYTHON="$PWD/target/agents-env/bin/python" \
+  cargo test --locked -p scion-cli --test agent_bridge -- --ignored
+```
+
+The first command launches a real stdio client and server against disposable
+Git repositories. The second runs the native Scion → Git → Scion test with the
+CLI binary and an ephemeral TLS test cluster. It requires the normal Rust build
+prerequisites including protoc. No persistent database or GitHub login is needed.

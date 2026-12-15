@@ -280,6 +280,9 @@ The workspace builds four executables: `scion`, `scion-server`, `scion-daemon`, 
 
 ## Use
 
+For isolated agent workspaces and local patch transfers over MCP, see the
+[agent workspace guide](agents/README.md).
+
 Running the service requires CockroachDB, an S3-compatible bucket, TLS certificates, an
 Ed25519 signing key, and an access policy. Configure the server using
 [SPEC section 6](SPEC.md#6-configuration-specification), then start it:

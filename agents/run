@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+project=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+python="$project/target/agents-env/bin/python"
+if [ ! -x "$python" ]; then
+    echo "Missing Python environment. See agents/README.md for setup." >&2
+    exit 1
+fi
+PATH="$project/target/debug:$PATH"
+export PATH
+exec "$python" "$project/agents/scion_agents.py" "$@"
