@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Literal
 
+from coordinator import Coordinator, register
 from mcp.server.fastmcp import FastMCP
 
 
@@ -53,6 +54,7 @@ class Pool:
     def __init__(self, repo, root):
         self.repo = Path(repo).resolve(strict=True)
         self.root = Path(root).resolve()
+        self.coordinator = Coordinator(self)
         if self.root.is_relative_to(self.repo):
             raise ValueError("Choose a workspace root outside the source repository")
         self.root.mkdir(parents=True, mode=0o700, exist_ok=True)
@@ -256,6 +258,7 @@ class Pool:
                     items.append({"name": name, "error": str(e)})
             return {
                 "workspaces": items,
+                "scope_warnings": self.coordinator.warnings_locked(items),
                 "overlaps": {f: ns for f, ns in owners.items() if len(ns) > 1},
             }
 
@@ -314,7 +317,7 @@ def server(pool):
 
     @mcp.tool()
     def workspace_list() -> dict[str, Any]:
-        """Show tasks, changed paths and same-file overlaps. Overlap is not a merge verdict."""
+        """Show edits, same-file overlaps and task reservation warnings."""
         return pool.report()
 
     @mcp.tool()
@@ -327,6 +330,7 @@ def server(pool):
         """Apply a reviewed patch to a clean managed target. Does not commit or push."""
         return pool.bridge(source, target, sha256)
 
+    register(mcp, pool.coordinator)
     return mcp
 
 

@@ -53,6 +53,44 @@ workspaces need no Scion service.
    again. Changes stay unstaged in the receiving directory. Run tests there
    and use the normal Git or Scion commands to commit and submit changes.
 
+## Coordinate multiple agents
+
+Each MCP process using the same private root shares a persistent queue in
+`.tasks.json`. The workspace description is independent of task assignment.
+Create workspaces first, then use these MCP calls for a handoff.
+
+| Tool | Example arguments |
+| --- | --- |
+| `task_create` | `{"task_id":"parser","title":"Fix parser","paths":["src/parser"]}` |
+| `task_create` | `{"task_id":"review","title":"Review fix","paths":["src/parser/test.rs"],"depends_on":["parser"]}` |
+| `task_list` | `{}` |
+| `task_claim` | `{"workspace":"parser","agent":"worker-1","ttl":900}` |
+| `task_update` | `{"task_id":"parser","action":"renew","lease":"<token from claim>","ttl":900}` |
+| `task_update` | `{"task_id":"parser","action":"complete","lease":"<token from claim>","note":"Patch ready in parser. Run parser tests."}` |
+| `task_claim` | `{"workspace":"review","agent":"worker-2","task_id":"review"}` |
+
+- Task IDs are unique. Dependencies must already exist and must all reach
+  `done` before the dependent task is available. Completing a task records
+  the owner's decision. Transfer files separately using the patch tools.
+- Declare literal, case-sensitive paths relative to the project root without
+  globs or trailing slashes. A directory covers its descendants. On the board,
+  `planned_overlaps` includes unfinished tasks even if they are ordered by
+  dependencies. A planned overlap alone does not block the first claim.
+- `task_claim` selects the oldest ready task unless given an ID. Check
+  `claimed` before editing. A workspace can own one running task at a time.
+  Tasks with unmet dependencies or active path conflicts are `blocked`.
+  See `waiting_for` and `conflicts` for the reasons.
+- Keep the returned lease token private. Renew before `expires_at` (Unix
+  seconds). The default duration is 900 seconds, with a range of 30–86400.
+  Use `release` to requeue work or `complete` to finish. Both accept a note.
+  After expiry, stop editing and reclaim before continuing. A new owner
+  should check the previous workspace for unfinished changes.
+- The coordinator serializes assignments on one machine with a process lock.
+  It does not start models or prohibit filesystem writes or patch transfers.
+  `workspace_list.scope_warnings` compares current changed paths with active
+  reservations. It can flag pre-existing changes, including changes waiting
+  for handoff. Inspect reported workspace errors as well.
+
 ## Scope and storage
 
 - This bridge transfers file changes including binary patches in either
