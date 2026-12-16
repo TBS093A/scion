@@ -49,6 +49,18 @@ class Workspaces(unittest.TestCase):
     def create(self, name, backend="git"):
         return Path(self.pool.create(name, "edit files", backend, "main")["path"])
 
+    def assert_state_counts(self, board, *, ready=0, blocked=0, running=0, done=0):
+        expected = dict(ready=ready, blocked=blocked, running=running, done=done)
+        self.assertEqual(board["state_counts"], expected)
+        self.assertEqual(
+            board["state_counts"],
+            {
+                state: sum(task["state"] == state for task in board["tasks"])
+                for state in expected
+            },
+        )
+        self.assertEqual(sum(board["state_counts"].values()), len(board["tasks"]))
+
     def test_isolation_and_overlap(self):
         with ThreadPoolExecutor(2) as workers:
             a, b = workers.map(self.create, ["alpha", "beta"])
@@ -139,6 +151,55 @@ class Workspaces(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.pool.bridge("a")
 
+    def test_state_counts_transitions(self):
+        q = self.pool.coordinator
+        board = q.board()
+        self.assertEqual(board["tasks"], [])
+        self.assert_state_counts(board)
+
+        self.create("a")
+        self.assertEqual(q.create("edit", "Edit file", ["shared.txt"])["state"], "ready")
+        self.assert_state_counts(q.board(), ready=1)
+
+        claim = q.claim("a", "worker", "edit")
+        self.assertTrue(claim["claimed"])
+        self.assertEqual(claim["task"]["state"], "running")
+        self.assert_state_counts(q.board(), running=1)
+
+        self.assertEqual(q.update("edit", claim["lease"], "release")["state"], "ready")
+        self.assert_state_counts(q.board(), ready=1)
+
+        claim = q.claim("a", "worker", "edit")
+        self.assertTrue(claim["claimed"])
+        self.assert_state_counts(q.board(), running=1)
+        self.assertEqual(q.update("edit", claim["lease"], "complete")["state"], "done")
+        self.assert_state_counts(q.board(), done=1)
+
+    def test_state_counts_blocking(self):
+        self.create("a")
+        q = self.pool.coordinator
+        q.create("lib", "Library", ["src/core"])
+        q.create("nested", "Edit library file", ["src/core/lib.rs"])
+        q.create("dependent", "Document library", ["docs"], ["lib"])
+        q.create("independent", "Tests", ["tests"])
+        self.assert_state_counts(q.board(), ready=3, blocked=1)
+
+        claim = q.claim("a", "worker", "lib")
+        self.assertTrue(claim["claimed"])
+        board = q.board()
+        self.assert_state_counts(board, ready=1, blocked=2, running=1)
+        tasks = {task["id"]: task for task in board["tasks"]}
+        self.assertEqual(tasks["nested"]["waiting_for"], [])
+        self.assertEqual(tasks["nested"]["conflicts"], {"lib": ["src/core/lib.rs"]})
+        self.assertEqual(tasks["dependent"]["waiting_for"], ["lib"])
+        self.assertEqual(tasks["dependent"]["conflicts"], {})
+
+        q.update("lib", claim["lease"], "release")
+        self.assert_state_counts(q.board(), ready=3, blocked=1)
+        claim = q.claim("a", "worker", "lib")
+        q.update("lib", claim["lease"], "complete")
+        self.assert_state_counts(q.board(), ready=3, done=1)
+
     def test_queue_and_dependencies(self):
         for name in ("a", "b", "c"):
             self.create(name)
@@ -185,21 +246,40 @@ class Workspaces(unittest.TestCase):
         now = 100
         q.clock = lambda: now
         q.create("test", "write tests", ["tests"])
+        q.create("overlap", "edit test file", ["tests/extra"])
+        q.create("dependent", "document tests", ["docs"], ["test"])
         old = q.claim("a", "agent", ttl=30)["lease"]
+        self.assert_state_counts(q.board(), blocked=2, running=1)
         now = 125
         q.update("test", old, "renew", ttl=30)
         now = 130
         self.assertFalse(q.claim("b", "next")["claimed"])
-        now = 155
-        self.assertTrue(q.board()["tasks"][0]["expired"])
+        now = 154.999
+        board = q.board()
+        self.assertEqual(board["as_of"], now)
+        self.assert_state_counts(board, blocked=2, running=1)
+        self.assertNotIn("expired", board["tasks"][0])
+        for now in (155, 156):
+            with self.subTest(now=now):
+                board = q.board()
+                self.assertEqual(board["as_of"], now)
+                self.assert_state_counts(board, ready=2, blocked=1)
+                tasks = {task["id"]: task for task in board["tasks"]}
+                self.assertTrue(tasks["test"]["expired"])
+                self.assertEqual(tasks["test"]["state"], "ready")
+                self.assertEqual(tasks["overlap"]["state"], "ready")
+                self.assertEqual(tasks["overlap"]["conflicts"], {})
+                self.assertEqual(tasks["dependent"]["waiting_for"], ["test"])
         for action in ("renew", "release", "complete"):
             with self.assertRaises(ValueError):
                 q.update("test", old, action)
         new = q.claim("b", "next")["lease"]
         self.assertNotEqual(old, new)
+        self.assert_state_counts(q.board(), blocked=2, running=1)
         with self.assertRaises(ValueError):
             q.update("test", old, "complete")
         self.assertEqual(q.update("test", new, "release")["state"], "ready")
+        self.assert_state_counts(q.board(), ready=2, blocked=1)
         self.assertTrue(q.claim("a", "again")["claimed"])
 
     def test_scope_and_invalid_tasks(self):
@@ -295,6 +375,9 @@ class Workspaces(unittest.TestCase):
                     self.assertFalse(response.isError, response.content)
                     return response.structuredContent
 
+                board = await call("task_list")
+                self.assertEqual(board["tasks"], [])
+                self.assert_state_counts(board)
                 await call(
                     "task_create", task_id="first", title="Add extra", paths=["extra"]
                 )
@@ -305,6 +388,7 @@ class Workspaces(unittest.TestCase):
                     paths=["extra"],
                     depends_on=["first"],
                 )
+                self.assert_state_counts(await call("task_list"), ready=1, blocked=1)
                 self.assertEqual(await call("run_status"), {"state": "idle"})
                 claim = await call("task_claim", workspace="a", agent="worker")
                 self.assertTrue(claim["claimed"])
@@ -314,7 +398,10 @@ class Workspaces(unittest.TestCase):
                 self.assertEqual(blocked["task"]["waiting_for"], ["first"])
                 self.assertEqual(blocked["task"]["conflicts"], {"first": ["extra"]})
                 board = await call("task_list")
+                self.assert_state_counts(board, blocked=1, running=1)
                 self.assertNotIn(claim["lease"], str(board))
+                for task in board["tasks"]:
+                    self.assertNotIn("lease", task)
                 await call(
                     "task_update",
                     task_id="first",
@@ -322,9 +409,10 @@ class Workspaces(unittest.TestCase):
                     lease=claim["lease"],
                     note="review extra",
                 )
-                self.assertEqual(
-                    (await call("task_list"))["tasks"][1]["state"], "ready"
-                )
+                board = await call("task_list")
+                self.assert_state_counts(board, ready=1, done=1)
+                self.assertEqual(board["tasks"][1]["state"], "ready")
+                self.assertNotIn(claim["lease"], str(board))
                 (Path(self.pool.info("a")["path"]) / "extra").write_text("new")
                 report = await session.call_tool("workspace_list", {})
                 self.assertIsNotNone(report.structuredContent, report.content)
