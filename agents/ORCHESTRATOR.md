@@ -121,3 +121,13 @@ The local operator must trust the run directory and config. Hashes detect
 accidental mismatches, they are not signatures. Runs created before checkpoint
 support cannot be resumed. If all tasks already passed, inspect the pinned
 commit manually before publishing.
+
+### Independent review
+
+Add `"reviewer": {"driver":"codex"}` to opt into one extra provider call
+before branch creation. Codex reviews the full integration diff in a separate
+read-only checkout, including the tested prefix on resume. A command adapter
+must be trusted and print only `{"approved":true,"findings":[]}` for approval.
+A refusal, nonempty findings, invalid output or checkout edit blocks publication.
+See `.run.json` under `review` for the decision and separately reported usage.
+The reviewer does not replace tests or the operator's merge decision.

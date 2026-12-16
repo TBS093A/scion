@@ -49,6 +49,30 @@ class RunTests(unittest.TestCase):
         }
         self.runner = Orchestrator(self.pool, self.config, 2, 10)
 
+    def test_review_gate(self):
+        for i, (answer, edit) in enumerate(
+            [
+                ('{"approved": false, "findings":["a:1"]}', ""),
+                ('{"approved": true, "findings":["a:1"]}', ""),
+                ('{"approved": "yes", "findings":[]}', ""),
+                ('{"approved": true, "findings":[]}', "open('a','w').write('x')"),
+                ('{"approved": true, "findings":[]}', ""),
+            ]
+        ):
+            name = f"review{i}"
+            self.config["reviewer"] = script(
+                f"import sys\nassert '{self.head}' in sys.stdin.read()\n{edit}\nprint({answer!r})"
+            )
+            runner = Orchestrator(Pool(self.repo, self.base / name), self.config, 1, 10)
+            if i < 4:
+                with self.assertRaises((ValueError, RuntimeError)):
+                    runner.execute([task("a")], "HEAD", name)
+                self.assertFalse(git(self.repo, "branch", "--list", "agents/" + name))
+            else:
+                self.assertTrue(
+                    runner.execute([task("a")], "HEAD", name)["review"]["approved"]
+                )
+
     def test_planner_parallel_and_handoff(self):
         plan = [task("a"), task("b"), task("c", ["a", "b"])]
         self.config["planner"] = script(
@@ -133,7 +157,8 @@ Path("a").write_text("a")
         self.assertEqual(result["tested_order"], ["a"])
         with self.assertRaises(ValueError):
             resume_plan(self.pool.root, self.repo, dict(self.config, retries=1))
-        remaining, base = resume_plan(self.pool.root, self.repo, self.config)
+        remaining, base, original = resume_plan(self.pool.root, self.repo, self.config)
+        self.assertEqual(original, self.head)
         self.assertEqual(remaining, [task("b")])
         self.assertEqual(base, git(self.repo, "rev-parse", result["checkpoint_ref"]))
         gate.touch()

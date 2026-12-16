@@ -81,4 +81,8 @@ def resume_plan(previous, repo, config):
         raise ValueError(
             "All tasks passed. Inspect the final checkpoint before publication."
         )
-    return remaining, head
+    review_base = status.get("review_base", status["base"])
+    if commit_id(review_base) != review_base:
+        raise ValueError("Missing review base")
+    run("git", "merge-base", "--is-ancestor", review_base, head, cwd=repo)
+    return remaining, head, review_base
