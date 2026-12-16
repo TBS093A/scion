@@ -103,7 +103,7 @@ function metrics() {
     .join("");
 }
 function graph() {
-  if (!data) return;
+  if (!data || !plan.length) return;
   const columns = [],
     pos = new Map(),
     v = $("viewport"),
@@ -358,11 +358,14 @@ async function detail() {
   }
 }
 function render(next) {
-  const changed = next.id !== data?.id;
+  const changed = next.id !== data?.id || next.draft?.id !== data?.draft?.id;
   data = next;
   run = data.run || { state: "waiting" };
   plan = data.plan;
-  if (changed || !selected) {
+  if (
+    plan.length &&
+    (changed || !selected || !plan.some((t) => t.id === selected))
+  ) {
     selected = (
       plan.find((t) => task(t).state === "failed") ||
       plan.find(active) ||
@@ -401,7 +404,47 @@ function render(next) {
     .join("");
   $("history").hidden = !data.ids.length;
   $("history").value = data.id || "";
+
+  const draft = data.draft || {};
+  const reviewing = data.planner && !data.id && draft.state === "ready";
+  $("goals").hidden = !data.planner;
+  $("board").hidden = !plan.length;
+  $("start").hidden = !!data.planner && !reviewing;
+  $("start").textContent = reviewing ? "Sprawdź i uruchom" : "▶　Nowy przebieg";
   $("start").disabled = busy || !!data.current;
+  if (data.planner) {
+    $("mode").textContent = "LIVE";
+    $("driver").textContent =
+      data.planner + " · " + Object.keys(data.drivers).join(" / ");
+    $("propose").disabled =
+      busy || !!data.current || draft.state === "planning";
+    $("hint").textContent =
+      draft.state === "planning"
+        ? "Trwa przygotowywanie planu…"
+        : draft.state === "failed"
+          ? draft.error
+          : reviewing
+            ? "Plan do akceptacji · " +
+              draft.base.slice(0, 9) +
+              " · " +
+              draft.goal
+            : run.goal ||
+              "Planowanie korzysta z limitu modelu. Wykonanie wymaga zatwierdzenia planu.";
+    if (draft.state === "ready") {
+      $("history").insertAdjacentHTML(
+        "afterbegin",
+        '<option value="draft">Plan do akceptacji</option>',
+      );
+      $("history").value = data.id || "draft";
+    }
+    $("propose").textContent =
+      draft.state === "planning" ? "Planowanie…" : "Zaplanuj zadania →";
+    if (!plan.length) {
+      flash("");
+      return;
+    }
+    if (reviewing) tab = "info";
+  }
   $("pause").hidden = ["idle", "stopping", "publishing"].includes(mode);
   $("stop").hidden = ["idle", "stopping", "publishing"].includes(mode);
   $("pause").textContent = mode === "running" ? "Wstrzymaj" : "Wznów";
@@ -419,6 +462,7 @@ function render(next) {
   $("bottom").textContent =
     (run.ref || "Brak przebiegów") +
     (run.head ? "  ·  " + run.head.slice(0, 10) : "");
+  if (reviewing) $("badge").textContent = "Plan do akceptacji";
   metrics();
   graph();
   detail();
@@ -445,6 +489,7 @@ async function refresh() {
     signature = "";
   }
 }
+let approval, goalText;
 async function control(a) {
   if (busy) return;
   busy = true;
@@ -453,11 +498,16 @@ async function control(a) {
     const r = await request("/control", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Scion": "control" },
-      body: JSON.stringify({ action: a, id: data.id }),
+      body: JSON.stringify({
+        action: a,
+        id: data.id,
+        approval,
+        goal: a === "plan" ? goalText : undefined,
+      }),
     });
-    chosen = r.id;
+    chosen = a === "plan" ? "draft" : r.id;
   } catch (e) {
-    flash(e.message);
+    window.alert(e.message);
   } finally {
     busy = false;
     signature = "";
@@ -484,6 +534,7 @@ $("pause").onclick = () =>
   control(data.control === "running" ? "pause" : "resume");
 $("stop").onclick = $("start").onclick = (e) => {
   action = e.currentTarget.id;
+  approval = data.draft?.id;
   $("modalTitle").textContent =
     action === "start" ? "Nowy przebieg" : "Zatrzymać przebieg?";
   $("modalText").textContent =
@@ -503,11 +554,31 @@ $("stop").onclick = $("start").onclick = (e) => {
               " (" +
               data.drivers[t.worker] +
               ")\n       " +
-              t.paths.join(", "),
+              t.paths.join(", ") +
+              (t.depends_on?.length ? " · po: " + t.depends_on.join(", ") : ""),
           )
           .join("\n\n")
       : "Procesy zakończą bieżącą pracę. Wykonane zmiany zostaną w katalogach roboczych. Nie powstanie gałąź wynikowa.";
   $("confirm").textContent = action === "start" ? "Uruchom" : "Zatrzymaj";
+  $("dialog").showModal();
+};
+$("propose").onclick = () => {
+  goalText = $("goal").value.trim();
+  if (!goalText) {
+    $("goal").focus();
+    $("hint").textContent = "Wpisz cel projektu.";
+    return;
+  }
+  action = "plan";
+  $("modalTitle").textContent = "Przygotować plan?";
+  $("modalText").textContent =
+    "Model " +
+    data.planner +
+    " przeanalizuje osobną kopię projektu " +
+    data.repo +
+    ". Operacja może zużyć limit lub środki. Zadania pozostaną do zatwierdzenia.\n\n" +
+    goalText;
+  $("confirm").textContent = "Przygotuj plan";
   $("dialog").showModal();
 };
 $("close").onclick = () => $("dialog").close();

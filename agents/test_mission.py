@@ -34,6 +34,51 @@ class MissionTests(unittest.TestCase):
                 self.m.cond.wait_for(lambda: self.m.current is None, timeout=20)
             )
 
+    def test_goals_pin_revision_and_require_one_time_approval(self):
+        config = self.m.config
+        config["planner"] = {
+            "driver": "command",
+            "argv": [
+                sys.executable,
+                "-c",
+                "import sys; assert 'model change' in sys.stdin.read();print("
+                + repr(json.dumps(self.m.plan))
+                + ")",
+            ],
+        }
+        m = Missions(self.m.base / "live", self.m.repo, config)
+        self.addCleanup(m.lock.close)
+        self.m = m
+        with self.assertRaises(ValueError):
+            m.propose(" ")
+        with self.assertRaises(ValueError):
+            m.action("start", None)
+        for index in range(2):
+            token = m.propose("model change")["draft"]
+            with m.cond:
+                self.assertTrue(
+                    m.cond.wait_for(lambda: m.draft["state"] != "planning", timeout=10)
+                )
+            self.assertEqual(m.state("draft")["draft"]["state"], "ready")
+            self.assertFalse(m.runs())
+            if index == 0:
+                original = token
+        with self.assertRaises(ValueError):
+            m.action("start", None, original)
+        before = m.draft["base"]
+        run("git", "commit", "--allow-empty", "-m", "later", cwd=m.repo)
+        key = m.action("start", None, token)["id"]
+        self.wait()
+        report = m.state(key)["run"]
+        self.assertEqual(report["base"], before)
+        self.assertEqual(report["state"], "complete")
+        with self.assertRaises(ValueError):
+            m.action("start", None, token)
+
+    def test_demo_rejects_goals(self):
+        with self.assertRaises(ValueError):
+            self.m.propose("Do something")
+
     def test_graph_patch_and_history(self):
         key = self.m.action("start", None)["id"]
         self.wait()
@@ -98,6 +143,9 @@ class MissionTests(unittest.TestCase):
                     return response.status
 
                 self.assertEqual(request("GET", "/state", {}), 200)
+                server.clients = {"192.0.2.1"}
+                self.assertEqual(request("GET", "/state", {}), 403)
+                server.clients = {"127.0.0.1"}
                 self.assertEqual(
                     request("GET", "/state", {"Host": "other.invalid"}), 403
                 )

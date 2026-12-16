@@ -1,0 +1,11 @@
+{
+  "planner": {"driver":"codex"},
+  "workers": {
+    "implementation": {"driver":"codex","role":"Implement focused changes to Scion"},
+    "verification": {"driver":"codex","role":"Add tests, regression coverage and documentation"}
+  },
+  "checks":[
+    ["git","diff","--cached","--check"],
+    ["python","-m","unittest","discover","-s","agents"]
+  ]
+}

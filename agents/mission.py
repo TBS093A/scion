@@ -1,4 +1,4 @@
-"""Loopback Mission Control. Only the operator's preconfigured plan can run."""
+"""Mission Control with an explicit client allowlist for IPv4 LAN access."""
 
 import argparse
 import fcntl
@@ -6,14 +6,16 @@ import json
 import mimetypes
 import re
 import secrets
+import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from ipaddress import IPv4Address
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from mission_demo import demo
-from orchestrator import Orchestrator, RunStopped, validate
+from orchestrator import Orchestrator, RunStopped, plan_goal, validate
 from scion_agents import Pool, run, valid
 
 WEB = Path(__file__).with_name("web")
@@ -48,7 +50,18 @@ class Missions:
             if self.base.is_relative_to(self.repo):
                 raise ValueError("Choose a run directory outside the repository")
             self.plan, self.config = plan, config
-        validate(self.plan, self.config)
+        self.goals = not self.demo and plan is None
+        self.draft = {}
+        if self.goals:
+            if (
+                not self.config.get("planner")
+                or not self.config.get("workers")
+                or not self.config.get("checks")
+            ):
+                raise ValueError("Goals require planner, workers and checks")
+            self.plan = []
+        else:
+            validate(self.plan, self.config)
         marker = self.base / ".mission-source"
         if marker.exists() and marker.read_text() != str(self.repo):
             raise ValueError("Use a separate directory for each project")
@@ -69,9 +82,61 @@ class Missions:
             if final:
                 self.control = "publishing"
 
-    def action(self, action, key):
+    def propose(self, goal):
+        if (
+            not self.goals
+            or not isinstance(goal, str)
+            or not 1 <= len(goal.strip()) <= 3000
+        ):
+            raise ValueError("Podaj cel o długości do 3000 znaków.")
+        with self.cond:
+            if self.current or self.draft.get("state") == "planning":
+                raise ValueError("Trwa inna operacja.")
+            root = self.base / ("draft-" + secrets.token_hex(10))
+            draft = {"state": "planning", "goal": goal.strip(), "id": root.name}
+            self.draft = draft
+            self.plan = []
+            threading.Thread(
+                target=self.prepare, args=(root, draft), daemon=False
+            ).start()
+            return {"draft": root.name}
+
+    def prepare(self, root, draft):
+        try:
+            pool = Pool(self.repo, root)
+            checkout = pool.create("planner", "Plan", "git", "HEAD")
+            result = plan_goal(
+                draft["goal"], self.config, Path(checkout["path"]), root, 600
+            )
+            tasks = read(root / "plan.json", [])
+            validate(tasks, self.config)
+            with self.cond:
+                self.plan = tasks
+                draft.update(
+                    state="ready", base=checkout["base"], usage=result["usage"]
+                )
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            RuntimeError,
+            KeyError,
+            AttributeError,
+            subprocess.SubprocessError,
+        ) as exc:
+            with self.cond:
+                draft.update(state="failed", error=str(exc)[:400])
+        finally:
+            with self.cond:
+                self.cond.notify_all()
+
+    def action(self, action, key, approval=None):
         with self.cond:
             if action == "start" and self.current is None:
+                if self.goals and (
+                    self.draft.get("state") != "ready" or approval != self.draft["id"]
+                ):
+                    raise ValueError("Plan jest nieaktualny. Sprawdź najnowszy plan.")
                 key = time.strftime("run-%Y%m%d-%H%M%S-") + secrets.token_hex(3)
                 root = self.base / key
                 pool = Pool(self.repo, root)
@@ -79,6 +144,10 @@ class Missions:
                 runner = Orchestrator(
                     pool, self.config, self.jobs, 600, self.checkpoint
                 )
+                if self.goals:
+                    runner.status["goal"] = self.draft["goal"]
+                    runner.status["planner_usage"] = self.draft["usage"]
+                    self.draft["state"] = "accepted"
                 runner.save()
                 self.current = key
                 self.control = "running"
@@ -101,7 +170,7 @@ class Missions:
 
     def worker(self, runner, key):
         try:
-            runner.execute(self.plan, "HEAD", key)
+            runner.execute(self.plan, self.draft.get("base", "HEAD"), key)
         except RunStopped:
             pass
         except (RuntimeError, ValueError, OSError) as exc:
@@ -136,12 +205,17 @@ class Missions:
 
     def state(self, key):
         with self.cond:
+            draft_view = key == "draft"
+            if draft_view:
+                key = None
             ids = self.runs()
             key = key or self.current or next(iter(ids), None)
             if key and key not in ids:
                 raise ValueError("Nieznany przebieg")
             result = {
                 "demo": self.demo,
+                "planner": self.config["planner"]["driver"] if self.goals else None,
+                "draft": dict(self.draft),
                 "repo": self.repo.name,
                 "ids": ids,
                 "id": key,
@@ -153,7 +227,11 @@ class Missions:
                 "checks": len(self.config["checks"]),
                 "drivers": {w: v["driver"] for w, v in self.config["workers"].items()},
             }
-            if key:
+            if key and not (
+                self.goals
+                and self.draft.get("state") in ("planning", "ready", "failed")
+                and draft_view
+            ):
                 root = self.base / key
                 status = read(root / ".run.json", {})
                 result["plan"] = read(root / "plan.json", [])
@@ -163,6 +241,8 @@ class Missions:
                 ):
                     status["state"] = "interrupted"
                 result["run"] = status
+            if draft_view and not result.get("run"):
+                result["id"] = None
             return result
 
     def patch(self, key, task):
@@ -200,7 +280,12 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def allowed(self):
-        return self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}"
+        local = self.connection.getsockname()[0]
+        peer = self.client_address[0]
+        return (
+            peer in getattr(self.server, "clients", {"127.0.0.1"})
+            and self.headers.get("Host") == f"{local}:{self.server.server_port}"
+        )
 
     def do_GET(self):
         if not self.allowed():
@@ -232,13 +317,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond({}, 403)
         try:
             size = int(self.headers.get("Content-Length", 0))
-            if not 0 < size <= 1024:
+            if not 0 < size <= 16384:
                 raise ValueError("Invalid size")
             body = json.loads(self.rfile.read(size))
             if not isinstance(body, dict):
                 raise TypeError("Invalid input")
+            if body["action"] == "plan":
+                return self.respond(self.server.missions.propose(body.get("goal")))
             return self.respond(
-                self.server.missions.action(body["action"], body.get("id"))
+                self.server.missions.action(
+                    body["action"], body.get("id"), body.get("approval")
+                )
             )
         except (KeyError, TypeError, ValueError, OSError) as e:
             return self.respond({"error": str(e)}, 409)
@@ -248,27 +337,35 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--bind", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1")
+    parser.add_argument("--allow-client", type=IPv4Address, action="append", default=[])
     parser.add_argument("--repo", type=Path)
     parser.add_argument("--config", type=Path)
     parser.add_argument("--plan", type=Path)
     parser.add_argument("--jobs", type=int, choices=range(1, 9), default=2)
     parser.add_argument("--demo", action="store_true")
+    parser.add_argument("--goals", action="store_true")
     args = parser.parse_args()
+    if args.bind == "0.0.0.0" and not args.allow_client:
+        parser.error("Provide --allow-client for LAN access")
     if args.demo:
-        if args.repo or args.config or args.plan:
+        if args.repo or args.config or args.plan or args.goals:
             parser.error("Demo uses a dedicated repository")
         missions = Missions(args.root, jobs=args.jobs)
-    elif args.repo and args.config and args.plan:
+    elif args.repo and args.config and bool(args.plan) != args.goals:
         missions = Missions(
             args.root,
             args.repo,
             json.loads(args.config.read_text()),
-            json.loads(args.plan.read_text()),
+            json.loads(args.plan.read_text()) if args.plan else None,
             args.jobs,
         )
     else:
-        parser.error("Use --demo or supply --repo, --plan and --config")
-    with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
+        parser.error(
+            "Use --demo or supply --repo, --config and one of --plan or --goals"
+        )
+    with ThreadingHTTPServer((args.bind, args.port), Handler) as server:
+        server.clients = {"127.0.0.1", *map(str, args.allow_client)}
         server.missions = missions
         if args.demo and not missions.runs():
             missions.action("start", None)

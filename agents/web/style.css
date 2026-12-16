@@ -616,3 +616,54 @@ dialog .actions {
     flex-wrap: wrap;
   }
 }
+
+[hidden] {
+  display: none !important;
+}
+#goals {
+  padding: 24px;
+  margin-bottom: 20px;
+  background: linear-gradient(115deg, #161f25, #12161e 70%);
+}
+#goals label {
+  font-size: 19px;
+  font-weight: 600;
+}
+#goal {
+  display: block;
+  width: 100%;
+  margin: 16px 0;
+  background: #0c1118;
+  border: 1px solid #394557;
+  resize: vertical;
+  min-height: 100px;
+  border-radius: 10px;
+  padding: 14px;
+  color: #eff4fa;
+  font:
+    15px/1.5 "Segoe UI",
+    sans-serif;
+}
+#goal:focus {
+  outline: 1px solid var(--lime);
+}
+#hint {
+  color: var(--sub);
+  max-width: 70%;
+  overflow-wrap: anywhere;
+}
+#driver {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 700px) {
+  #goals .row {
+    flex-wrap: wrap;
+  }
+  #hint {
+    max-width: 100%;
+  }
+  #goals {
+    padding: 16px;
+  }
+}

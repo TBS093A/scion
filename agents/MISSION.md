@@ -1,7 +1,7 @@
 # Scion Mission Control
 
 Use the [agent Python environment](README.md#start). The dashboard runs on
-the same Unix host as the orchestrator and binds to 127.0.0.1 only.
+the same Unix host as the orchestrator and binds to 127.0.0.1 by default.
 
 ## Local demo
 
@@ -24,6 +24,33 @@ Six deterministic Python jobs implement and test a shopping cart. They
 make no model calls. Later starts reuse run history. The demo needs no
 Scion database or cloud credentials.
 
+## Goal planning and direct access from Windows
+
+Run the following on the Unix host from the Scion project. Replace the example
+client address with the Windows machine's current IPv4 address. Use a dedicated
+run directory for each project.
+
+```sh
+./agents/mission --goals --repo "$PWD" --root "$HOME/Projects/scion-live" \
+  --config agents/codex.json --port 8766 --bind 0.0.0.0 --allow-client 192.0.2.10
+```
+
+Open the host's numeric IPv4 address on port 8766. The wildcard listener requires
+an explicit client address. Loopback and the listed client addresses can use
+the API. If DHCP changes a client address, restart with the updated address.
+Access is based on the source IP. This is plain HTTP with no user login.
+Only use this mode on a trusted private network. For encrypted access, omit
+the bind and client options and use the SSH tunnel above with port 8766.
+
+Enter a goal and confirm the planning call. Codex reads a separate Git
+checkout. Review the proposed graph, paths and workers before starting it.
+Each draft is valid for one launch on the exact Git commit used by the planner.
+Submitting another goal replaces the draft. Planning and execution can consume
+model quota. The sample config uses Codex exclusively and checks staged Git
+whitespace plus the Python agents test suite. Add project-specific checks for
+other changes. Restarting the server clears pending approvals but preserves
+run history and draft files under the run directory.
+
 ## Reviewed plans
 
 For real work, prepare a [trusted configuration and reviewed task plan](ORCHESTRATOR.md).
@@ -35,7 +62,7 @@ different port so the demo can stay open.
   --config /path/to/approved-config.json --plan /path/to/reviewed-plan.json --jobs 2
 ```
 
-The server loads one plan and configuration at startup. The browser can
+In fixed-plan mode the server loads one plan and configuration at startup. The browser can
 start that plan against committed HEAD, but cannot supply commands or pick a
 repository. Review the confirmation before launching. Real workers may incur
 charges. Missing cost reports appear as a dash. Partial sums cover only

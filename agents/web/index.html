@@ -41,59 +41,78 @@
           ><button id="start" class="primary" disabled>▶　Nowy przebieg</button>
         </div>
       </section>
-      <div id="alert" role="status" hidden></div>
-      <section class="metrics" id="metrics"></section>
-      <div class="columns">
-        <section class="panel graph">
-          <div class="panelhead">
-            <h2>Graf zadań</h2>
-            <span id="badge"></span>
-            <div class="spacer"></div>
-            <button id="minus" aria-label="Pomniejsz">−</button
-            ><button id="fit" title="Dopasuj graf">100%</button
-            ><button id="plus" aria-label="Powiększ">+</button>
-          </div>
-          <div id="viewport"><div id="canvas"></div></div>
-          <footer>
-            <span><i class="tested"></i>Gotowe</span
-            ><span><i class="running"></i>W toku</span
-            ><span><i class="waiting"></i>Oczekujące</span
-            ><span><i class="failed"></i>Błąd</span>
-          </footer>
-        </section>
-        <section class="panel detail">
-          <div id="summary"></div>
-          <div class="tabs">
-            <button class="on" id="diff">Zmiany</button
-            ><button id="info">Szczegóły</button>
-          </div>
-          <div id="content"></div>
-        </section>
-      </div>
-      <section class="panel roster">
-        <div class="panelhead">
-          <h2>Agenci</h2>
-          <span id="count"></span>
-          <div class="spacer"></div>
-          <span id="refresh"></span>
+      <section id="goals" class="panel" hidden>
+        <div class="row">
+          <label for="goal">Cel projektu</label
+          ><span id="driver" class="tag"></span>
         </div>
-        <div class="scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Agent</th>
-                <th>Zadania</th>
-                <th>Status</th>
-                <th>Czas pracy</th>
-                <th>Tokeny</th>
-                <th>Koszt</th>
-              </tr>
-            </thead>
-            <tbody id="agents"></tbody>
-          </table>
+        <textarea
+          id="goal"
+          maxlength="3000"
+          rows="4"
+          placeholder="Co chcesz zmienić? Opisz oczekiwany wynik i sposób jego sprawdzenia."
+        ></textarea>
+        <div class="row">
+          <span id="hint" role="status"></span>
+          <div class="spacer"></div>
+          <button id="propose" class="primary">Zaplanuj zadania →</button>
         </div>
       </section>
-      <div class="bottom" id="bottom"></div>
+      <div id="alert" role="status" hidden></div>
+      <div id="board">
+        <section class="metrics" id="metrics"></section>
+        <div class="columns">
+          <section class="panel graph">
+            <div class="panelhead">
+              <h2>Graf zadań</h2>
+              <span id="badge"></span>
+              <div class="spacer"></div>
+              <button id="minus" aria-label="Pomniejsz">−</button
+              ><button id="fit" title="Dopasuj graf">100%</button
+              ><button id="plus" aria-label="Powiększ">+</button>
+            </div>
+            <div id="viewport"><div id="canvas"></div></div>
+            <footer>
+              <span><i class="tested"></i>Gotowe</span
+              ><span><i class="running"></i>W toku</span
+              ><span><i class="waiting"></i>Oczekujące</span
+              ><span><i class="failed"></i>Błąd</span>
+            </footer>
+          </section>
+          <section class="panel detail">
+            <div id="summary"></div>
+            <div class="tabs">
+              <button class="on" id="diff">Zmiany</button
+              ><button id="info">Szczegóły</button>
+            </div>
+            <div id="content"></div>
+          </section>
+        </div>
+        <section class="panel roster">
+          <div class="panelhead">
+            <h2>Agenci</h2>
+            <span id="count"></span>
+            <div class="spacer"></div>
+            <span id="refresh"></span>
+          </div>
+          <div class="scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Agent</th>
+                  <th>Zadania</th>
+                  <th>Status</th>
+                  <th>Czas pracy</th>
+                  <th>Tokeny</th>
+                  <th>Koszt</th>
+                </tr>
+              </thead>
+              <tbody id="agents"></tbody>
+            </table>
+          </div>
+        </section>
+        <div class="bottom" id="bottom"></div>
+      </div>
     </main>
     <dialog id="dialog">
       <h2 id="modalTitle"></h2>
