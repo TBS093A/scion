@@ -10,6 +10,7 @@ from pathlib import Path
 from orchestrator import Orchestrator, plan_goal, validate
 from recovery import resume_plan
 from scion_agents import Pool
+from symbols import compare
 
 
 def git(repo, *args):
@@ -48,6 +49,36 @@ class RunTests(unittest.TestCase):
             "checks": [[sys.executable, "-c", "assert open('a').read() == 'a'"]],
         }
         self.runner = Orchestrator(self.pool, self.config, 2, 10)
+
+    def test_symbols(self):
+        def commit(source):
+            for name, text in source.items():
+                (self.repo / name).write_text(text)
+            git(self.repo, "add", ".")
+            git(self.repo, "commit", "-qm", "fixture")
+            return git(self.repo, "rev-parse", "HEAD")
+
+        old = commit(
+            {
+                "a.py": "class A:\n def f(self): return 1\n def g(self): pass\n",
+                "b.rs": "fn gone() {}",
+            }
+        )
+        new = commit(
+            {
+                "a.py": "class A:\n def f(self): return 2\n def g(self): pass\n",
+                "b.rs": "impl T { fn now() {} }",
+                "bad.rs": "fn (",
+            }
+        )
+        self.assertEqual(
+            compare(self.repo, old, new, ["a.py", "b.rs", "bad.rs", "x.txt"]),
+            {
+                "a.py": {"A.f": "modified"},
+                "b.rs": {"gone": "removed", "T::now": "added"},
+                "bad.rs": None,
+            },
+        )
 
     def test_usage_gate_preserves_tested_prefix(self):
         self.config["limits"] = {"tokens": 10}

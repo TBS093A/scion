@@ -150,3 +150,11 @@ counts when supplied. Separate CLI drafts and previous runs are excluded.
 A resumed run receives a fresh allowance. These limits cannot interrupt a
 running provider call or account for unfinished parallel peers. A wave can
 overshoot. Use a provider spending cap when a strict ceiling is required.
+
+### Function changes
+
+The task's symbols map and patch panel summarize Python and Rust function
+definitions using Tree-sitter on the base and candidate Git objects. This is
+a textual comparison of parsed definitions. It does not detect every semantic
+change or replace path reservations. Null means unavailable, including syntax
+errors and files over 1 MB. At most 100 supported paths are compared.

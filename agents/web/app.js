@@ -302,6 +302,7 @@ async function detail() {
         "Zaliczone kontrole": r.checks_passed ?? 0,
         Commit: r.commit || "—",
         Koszt: data.demo ? "$0.00" : money(r.usage?.cost_usd),
+        Próby: r.attempts?.length || "—",
         "SHA-256": r.sha256 || "—",
         Błąd: r.error || "—",
       })
@@ -331,7 +332,13 @@ async function detail() {
     el.innerHTML =
       '<div class="file">' +
       esc(r.files.join(" · ")) +
-      "</div><pre>" +
+      "</div>" +
+      Object.entries(r.symbols || {}).map(([file, changes]) =>
+        Object.entries(changes || {}).map(([fn, action]) =>
+          '<div class="file">' + esc(file + " · " + fn + " · " +
+            ({added: "dodano", removed: "usunięto", modified: "zmieniono"})[action]) + "</div>"
+        ).join("")
+      ).join("") + "<pre>" +
       patch.text
         .split("\n")
         .filter(

@@ -16,6 +16,7 @@ from pathlib import Path
 from coordinator import scope
 from recovery import fingerprint, resume_plan
 from scion_agents import Pool, run, valid
+from symbols import compare
 
 
 def check_argv(argv):
@@ -360,6 +361,7 @@ Task: {task["title"]}"""
             raise ValueError("Patch changed before verification")
         git("apply", "--index", "--whitespace=nowarn", data=data)
         tree = git("write-tree")
+        result["symbols"] = compare(work, head, tree, result["files"])
         result["checks_passed"] = 0
         for i, check in enumerate(self.config["checks"]):
             command(check, work, "", self.root / f"{key}.check-{i}.log", self.timeout)
