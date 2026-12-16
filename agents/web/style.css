@@ -680,3 +680,13 @@ dialog .actions {
 #noteForm { flex-wrap: wrap; margin-top: 12px; }
 #noteText { flex: 1 1 240px; min-width: 0; padding: 10px; color: inherit; background: var(--bg); border: 1px solid var(--edge); border-radius: 8px; }
 #noteText:focus { outline: 1px solid var(--lime); }
+
+#schedule { margin: 0 0 18px; padding: 16px 22px; }
+#routeHint { color: var(--sub); margin: 8px 0 0; }
+#routes article { margin-top: 10px; padding-top: 10px; display: grid; gap: 8px; grid-template-columns: 2fr 1fr 3fr; align-items: baseline; border-top: 1px solid var(--edge); overflow-wrap: anywhere; }
+#routes code { color: var(--lime); }
+#routes span { font-size: 13px; color: var(--sub); }
+@media (max-width: 700px) {
+  #routes article { grid-template-columns: 1fr; gap: 3px; }
+  #schedule .row { flex-wrap: wrap; }
+}

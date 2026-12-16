@@ -1,8 +1,16 @@
 {
   "planner": {"driver":"codex"},
   "workers": {
-    "implementation": {"driver":"codex","role":"Implement focused changes to Scion"},
-    "verification": {"driver":"codex","role":"Add tests, regression coverage and documentation"}
+    "implementation": {"driver":"codex","model":"gpt-6.1-sol","role":"Implement focused changes to Scion"},
+    "verification": {"driver":"codex","model":"gpt-6.1-sol","role":"Add tests and regression coverage"},
+    "documentation": {"driver":"codex","model":"gpt-6-luna","role":"Edit documentation"},
+    "advanced": {"driver":"codex","model":"gpt-6-astra","role":"Handle complex or cross-cutting changes"}
+  },
+  "scheduler": {
+    "implementation": {"kinds":["code"],"tier":2,"slots":2},
+    "verification": {"kinds":["tests","docs"],"tier":2,"slots":2},
+    "documentation": {"kinds":["docs"],"tier":1,"slots":1},
+    "advanced": {"kinds":["complex","code","tests"],"tier":3,"slots":1}
   },
   "worker_guidance": "Run only focused unit checks with a 30 second timeout. The orchestrator runs full discovery including MCP stdio and HTTP tests outside the worker sandbox. Leave those integration tests to the orchestrator.",
   "cleanup_verified": true,

@@ -158,3 +158,40 @@ definitions using Tree-sitter on the base and candidate Git objects. This is
 a textual comparison of parsed definitions. It does not detect every semantic
 change or replace path reservations. Null means unavailable, including syntax
 errors and files over 1 MB. At most 100 supported paths are compared.
+
+### Smart Scheduler
+
+The optional `scheduler` object maps each worker name to a profile.
+See [codex.json](codex.json) for a complete configuration. Each worker
+needs an explicit model. Each profile provides:
+
+- `kinds` lists the eligible classes. Markdown, reStructuredText and
+  AsciiDoc files alone are docs. Four or more paths, three or more direct
+  dependencies or selected risk keywords indicate complex work. Test-only
+  paths use tests. Other changes use code. These are heuristics.
+- `tier` is an operator preference from 1 to 3, lowest first. These
+  are relative estimates, not provider prices.
+- `slots` limits concurrent tasks per driver and model in one run.
+  Profiles sharing a model must agree. Global jobs and path leases still apply.
+- Optional `enabled: false` disables the profile. The scheduler checks for the
+  executable. For Codex, a nonempty visible model list in the local CLI cache
+  less than 24 hours old is also checked. This cannot verify remote quota,
+  authentication, service health or real-time availability.
+
+Goal planning replaces the proposed worker with the best eligible candidate
+before approval. Live mode uses up to 30 recent project runs. Only tested and
+failed tasks with known driver, model and class count. The CLI planner does
+not read project history. A manual plan keeps its worker assignment.
+Recovery via Mission Control recalculates a draft for the remaining tasks.
+Execution never substitutes another worker for an approved assignment.
+
+Lower scores win. The failure penalty is 50 times failures divided by
+samples plus two (in the denominator). Price contributes 0, 10 or 20 by tier.
+If every candidate has three or more successful USD reports, use 20 times
+its median cost divided by the largest median instead. From three samples
+onwards median successful worker time adds up to 10 points at 600 seconds.
+Choosing a different worker from the planner adds one point. Worker name
+breaks ties. Missing prices never imply free execution. Independent spending
+limits still apply. Ready tasks with longer downstream chains get priority,
+preserving plan order for ties. Without scheduler configuration the original
+plan order and worker selection remain unchanged.

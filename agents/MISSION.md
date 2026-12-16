@@ -136,3 +136,17 @@ HTTP clients use the existing protected POST /control endpoint. Actions
 `remember` (kind decision or lesson, text, optional source run ID) and
 `forget` (note ID) update memory. Pass the ordered array of IDs from
 GET /state as `memory_ids` with the plan action. An omitted list means empty.
+
+### Preview model assignments
+
+With [Smart Scheduler](ORCHESTRATOR.md#smart-scheduler) enabled, the dashboard
+shows assignments, historical results and relative cost classes before
+approval. Expand **Porównaj oceny** to compare eligible models.
+The start dialog includes the selected models. A run stores the decisions
+in its local report.
+
+Select a historical run and choose **Symuluj przydział** to re-evaluate
+its saved plan under the current policy. This reads project history and
+local availability without calling a model, creating a worktree or modifying
+the earlier run. Use **Wróć do historii** to exit the preview. The API uses
+POST /control with action `simulate` and the run ID under `id`.

@@ -424,12 +424,74 @@ function renderMemory() {
     return row;
   }));
 }
+let simulation;
+function renderSchedule() {
+  const box = $("schedule");
+  box.hidden = !data.scheduler || !plan.length;
+  if (box.hidden) return;
+  const preview = simulation && simulation.id === data.id;
+  const routes = preview ? simulation.routing : data.id ? run.routing : data.draft.routing;
+  $("simulate").hidden = !data.id;
+  $("simulate").textContent = preview ? "Wróć do historii" : "Symuluj przydział";
+  $("routeHint").textContent = preview
+    ? "Symulacja według bieżących ustawień. Bez uruchamiania modeli i zmiany historii."
+    : !data.id ? "Przydział do zatwierdzenia. Po akceptacji modele pozostaną bez zmian."
+    : Object.keys(routes || {}).length ? "Przydział zatwierdzony dla tego przebiegu."
+    : "Brak zapisanych decyzji. Symulacja nie wywołuje modeli.";
+  const kinds = {docs:"Dokumentacja",tests:"Testy",code:"Kod",complex:"Złożone"};
+  $("routes").replaceChildren(...plan.flatMap(t => {
+    const r = routes?.[t.id];
+    if (!r?.model) return [];
+    const row = document.createElement("article");
+    const label = document.createElement("strong");
+    label.textContent = t.id;
+    const model = document.createElement("code");
+    model.textContent = r.model;
+    const explanation = document.createElement("span");
+    const basis = r.cost_basis === "usd" ? "mediana " + money(r.usd) : "klasa kosztu " + r.tier + "/3";
+    const history = r.samples ? (r.samples - r.failures) + "/" + r.samples + " udanych" : "brak historii";
+    explanation.textContent = [kinds[r.kind], r.worker, basis, history,
+      r.seconds != null ? duration(r.seconds) : ""].filter(Boolean).join(" · ");
+    const alternatives = Object.values(r.alternatives || {});
+    if (alternatives.length) {
+      const details = document.createElement("details");
+      const summary = document.createElement("summary");
+      summary.textContent = "Porównaj oceny";
+      details.append(summary, "Niższa ocena wygrywa. " +
+        [r, ...alternatives].map(c => c.model + " · " + c.score).join(" / "));
+      explanation.append(details);
+    }
+    row.append(label, model, explanation);
+    return [row];
+  }));
+}
+$("simulate").onclick = async () => {
+  const id = data.id;
+  $("simulate").disabled = true;
+  try {
+    if (simulation?.id === id) simulation = null;
+    else {
+      const result = await request("/control", {
+        method:"POST", headers:{"Content-Type":"application/json","X-Scion":"control"},
+        body: JSON.stringify({action:"simulate",id}),
+      });
+      if (data.id === id) simulation = {id, routing:result.routing};
+    }
+    renderSchedule();
+  } catch (e) {
+    window.alert(e.message);
+  } finally {
+    $("simulate").disabled = false;
+  }
+};
 function render(next) {
   const changed = next.id !== data?.id || next.draft?.id !== data?.draft?.id;
   data = next;
   run = data.run || { state: "waiting" };
   plan = data.plan;
   renderMemory();
+  if (changed) simulation = null;
+  renderSchedule();
   if (
     plan.length &&
     (changed || !selected || !plan.some((t) => t.id === selected))
@@ -634,7 +696,7 @@ $("stop").onclick = $("start").onclick = (e) => {
               "  ·  " +
               t.worker +
               " (" +
-              data.drivers[t.worker] +
+              (data.draft?.routing?.[t.id]?.model || data.drivers[t.worker]) +
               ")\n       " +
               t.paths.join(", ") +
               (t.depends_on?.length ? " · po: " + t.depends_on.join(", ") : ""),

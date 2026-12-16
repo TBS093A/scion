@@ -13,6 +13,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+import scheduler
 from agent_memory import context
 from coordinator import scope
 from recovery import fingerprint, resume_plan
@@ -135,6 +136,7 @@ def invoke(spec, work, prompt, log, timeout, planning=False):
 
 
 def validate(plan, config):
+    scheduler.validate_scheduler(config)
     if not isinstance(plan, list) or not 1 <= len(plan) <= 100:
         raise ValueError("Expected 1 to 100 tasks")
     checks = config["checks"]
@@ -204,7 +206,7 @@ def validate(plan, config):
         seen.add(key)
 
 
-def plan_goal(goal, config, repo, root, timeout, notes=()):
+def plan_goal(goal, config, repo, root, timeout, notes=(), roots=()):
     workers = {key: spec.get("role", key) for key, spec in config["workers"].items()}
     prompt = f"""Inspect this project without editing it. Decompose the goal into small changes.
 Return only a JSON array with 1-100 tasks in dependency order. Each task must produce
@@ -219,8 +221,10 @@ Workers by key and role: {json.dumps(workers)}
     raw = invoke(config["planner"], repo, prompt, log, timeout, planning=True)
     plan = json.loads(raw)
     validate(plan, config)
+    plan, routing = scheduler.route(plan, config, roots)
+    validate(plan, config)
     (root / "plan.json").write_text(json.dumps(plan, indent=2) + "\n")
-    return {"plan": str(root / "plan.json"), "usage": usage(log)}
+    return {"plan": str(root / "plan.json"), "usage": usage(log), "routing": routing}
 
 
 class RunStopped(RuntimeError):
@@ -493,13 +497,33 @@ Return only JSON with exactly two fields: approved (boolean) and findings (list 
             checkpoint_ref=pin,
         )
         (self.root / "plan.json").write_text(json.dumps(plan, indent=2) + "\n")
-        pending = {t["id"]: t for t in plan}
+        pending = {t["id"]: t for t in scheduler.dispatch_order(plan, self.config)}
         records = self.status["tasks"]
         leases = {}
         try:
             for t in plan:
                 self.queue.create(t["id"], t["title"], t["paths"], t.get("depends_on"))
                 records[t["id"]] = {"state": "waiting", "worker": t["worker"]}
+                if "scheduler" in self.config:
+                    name = t["worker"]
+                    spec = self.config["workers"][name]
+                    profile = self.config["scheduler"][name]
+                    if (
+                        not profile.get("enabled", True)
+                        or not scheduler.available(spec)
+                        or scheduler.classify(t) not in profile["kinds"]
+                    ):
+                        raise ValueError(
+                            f"Approved worker unavailable or incompatible: {name}"
+                        )
+                    driver, model = scheduler.resource(spec)
+                    records[t["id"]]["routing"] = {
+                        "driver": driver,
+                        "model": model,
+                        "kind": scheduler.classify(t),
+                        "worker": name,
+                        "tier": profile["tier"],
+                    } | self.status.get("routing", {}).get(t["id"], {})
             self.save()
             with ThreadPoolExecutor(max_workers=self.jobs) as executor:
                 while pending:
@@ -507,6 +531,8 @@ Return only JSON with exactly two fields: approved (boolean) and findings (list 
                     self.budget()
                     wave = []
                     for key, task in pending.items():
+                        if not scheduler.free_slot(task, wave, records, self.config):
+                            continue
                         # Recompute after each reservation to skip newly blocked paths.
                         board = self.queue.board()["tasks"]
                         if next(t["state"] for t in board if t["id"] == key) != "ready":

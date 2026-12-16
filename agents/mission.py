@@ -14,6 +14,7 @@ from ipaddress import IPv4Address
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import scheduler
 from agent_memory import Memory
 from mission_demo import demo
 from orchestrator import Orchestrator, RunStopped, plan_goal, validate
@@ -68,6 +69,7 @@ class Missions:
         if marker.exists() and marker.read_text() != str(self.repo):
             raise ValueError("Use a separate directory for each project")
         marker.write_text(str(self.repo))
+        scheduler.validate_scheduler(self.config)
         self.memory = Memory(self.base) if self.goals else None
         self.cond = threading.Condition()
         self.current = None
@@ -139,13 +141,17 @@ class Missions:
                 root,
                 600,
                 self.memory.notes,
+                [self.base / key for key in self.runs()[:30]],
             )
             tasks = read(root / "plan.json", [])
             validate(tasks, self.config)
             with self.cond:
                 self.plan = tasks
                 draft.update(
-                    state="ready", base=checkout["base"], usage=result["usage"]
+                    state="ready",
+                    base=checkout["base"],
+                    usage=result["usage"],
+                    routing=result["routing"],
                 )
         except (
             OSError,
@@ -161,6 +167,17 @@ class Missions:
         finally:
             with self.cond:
                 self.cond.notify_all()
+
+    def simulate(self, key):
+        with self.cond:
+            if "scheduler" not in self.config or key not in self.runs():
+                raise ValueError("Unknown scheduling preview")
+            plan = read(self.base / key / "plan.json", [])
+            validate(plan, self.config)
+            _, routing = scheduler.route(
+                plan, self.config, [self.base / k for k in self.runs()[:30]]
+            )
+            return {"routing": routing}
 
     def action(self, action, key, approval=None):
         with self.cond:
@@ -184,6 +201,10 @@ class Missions:
                 previous = self.base / key
                 plan, base, original = resume_plan(previous, self.repo, self.config)
                 validate(plan, self.config)
+                plan, routing = scheduler.route(
+                    plan, self.config, [self.base / k for k in self.runs()[:30]]
+                )
+                validate(plan, self.config)
                 self.plan = plan
                 self.draft = {
                     "state": "ready",
@@ -192,6 +213,7 @@ class Missions:
                     "base": base,
                     "review_base": original,
                     "resumed_from": key,
+                    "routing": routing,
                 }
                 return {"draft": self.draft["id"]}
             if action == "start" and self.current is None:
@@ -207,6 +229,7 @@ class Missions:
                     pool, self.config, self.jobs, 600, self.checkpoint
                 )
                 if self.goals:
+                    runner.status["routing"] = self.draft.get("routing", {})
                     runner.notes = tuple(self.memory.notes)
                     runner.status["memory_ids"] = [note["id"] for note in runner.notes]
                     runner.status["goal"] = self.draft["goal"]
@@ -284,6 +307,7 @@ class Missions:
                 raise ValueError("Nieznany przebieg")
             result = {
                 "demo": self.demo,
+                "scheduler": "scheduler" in self.config,
                 "memory": list(self.memory.notes) if self.memory else [],
                 "planner": self.config["planner"]["driver"] if self.goals else None,
                 "draft": dict(self.draft),
@@ -411,6 +435,8 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(body, dict):
                 raise TypeError("Invalid input")
             _, missions = self.project(write=True)
+            if body["action"] == "simulate":
+                return self.respond(missions.simulate(body["id"]))
             if body["action"] in ("remember", "forget"):
                 return self.respond(missions.remember(body))
             if body["action"] == "plan":
