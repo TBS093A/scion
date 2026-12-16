@@ -49,6 +49,27 @@ class RunTests(unittest.TestCase):
         }
         self.runner = Orchestrator(self.pool, self.config, 2, 10)
 
+    def test_cleanup_verifiers_only(self):
+        self.config.update(
+            cleanup_verified=True,
+            reviewer=script("""print('{"approved":true,"findings":[]}')"""),
+        )
+        result = self.runner.execute([task("a")], "HEAD", "clean")
+        self.assertEqual(self.pool.names(), ["a"])
+        self.assertEqual(
+            result["cleanup"], {"verify-0": "removed", "verify-review": "removed"}
+        )
+        self.assertEqual(git(self.repo, "show", "agents/clean:a"), "a")
+
+    def test_cleanup_keeps_extra_files(self):
+        self.config["cleanup_verified"] = True
+        self.config["checks"].append(
+            [sys.executable, "-c", "open('artifact','w').write('keep')"]
+        )
+        result = self.runner.execute([task("a")], "HEAD", "keep")
+        self.assertEqual(result["cleanup"]["verify-0"], "retained")
+        self.assertTrue((self.pool.root / "verify-0/work/artifact").exists())
+
     def test_review_gate(self):
         for i, (answer, edit) in enumerate(
             [

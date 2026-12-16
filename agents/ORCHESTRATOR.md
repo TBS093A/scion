@@ -131,3 +131,11 @@ must be trusted and print only `{"approved":true,"findings":[]}` for approval.
 A refusal, nonempty findings, invalid output or checkout edit blocks publication.
 See `.run.json` under `review` for the decision and separately reported usage.
 The reviewer does not replace tests or the operator's merge decision.
+
+### Disposable verification checkouts
+
+Set `"cleanup_verified": true` to remove clean verification and review
+worktrees after successful publication. Worker checkouts, logs and patches
+stay in place. Extra files (including ignored build products) cause retention.
+See `cleanup` in the run record. For Python checks use `python -B` to avoid
+leaving bytecode. Failed runs keep their worktrees.

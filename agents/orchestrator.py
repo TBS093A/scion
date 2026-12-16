@@ -143,6 +143,8 @@ def validate(plan, config):
     retries = config.get("retries", 0)
     if type(retries) is not int or not 0 <= retries <= 2:
         raise ValueError("retries must be 0, 1 or 2")
+    if type(config.get("cleanup_verified", False)) is not bool:
+        raise ValueError("cleanup_verified must be boolean")
     if "reviewer" in config:
         reviewer = config["reviewer"]
         if reviewer["driver"] == "command":
@@ -321,6 +323,50 @@ Task: {task["title"]}"""
             self.save()
         return git("commit-tree", tree, "-p", head, "-m", f"{key}: {task['title']}")
 
+    def retire_verifier(self, name, commit):
+        # Only disposable checkouts created by this run, never worker directories.
+        with self.pool.lock():
+            info = self.pool.info(name)
+            work = Path(info["path"])
+
+            def git(*args):
+                return run("git", *args, cwd=work)
+
+            if (
+                not name.startswith("verify-")
+                or info["backend"] != "git"
+                or git("rev-parse", "--abbrev-ref", "HEAD").strip() != b"HEAD"
+                or git("ls-files", "--others", "-z")
+                or git("diff", "--name-only", commit, "--")
+                or git("diff", "--cached", "--name-only", commit, "--")
+            ):
+                return False
+            git("update-ref", "--no-deref", "HEAD", commit, info["base"])
+            run("git", "worktree", "remove", work, cwd=self.pool.repo)
+            (work.parent / "meta.json").rename(work.parent / "archived.json")
+            return True
+
+    def cleanup(self):
+        names = [
+            (f"verify-{i}", self.status["tasks"][key]["commit"])
+            for i, key in enumerate(self.status["tested_order"])
+        ]
+        if "review" in self.status:
+            names.append(("verify-review", self.status["head"]))
+        report = self.status["cleanup"] = {}
+        for name, commit in names:
+            try:
+                report[name] = (
+                    "removed" if self.retire_verifier(name, commit) else "retained"
+                )
+            except (
+                OSError,
+                ValueError,
+                RuntimeError,
+                subprocess.SubprocessError,
+            ) as error:
+                report[name] = str(error)
+
     def review(self, base, head):
         name = "verify-review"
         work = Path(
@@ -457,6 +503,8 @@ Return only JSON with exactly two fields: approved (boolean) and findings (list 
             self.checkpoint(final=True)
             run("git", "update-ref", ref, head, "0" * len(head), cwd=self.pool.repo)
             self.status.update(state="complete", head=head)
+            if self.config.get("cleanup_verified"):
+                self.cleanup()
         except (Exception, KeyboardInterrupt) as e:
             self.status.update(
                 state="stopped" if isinstance(e, RunStopped) else "failed", error=str(e)
