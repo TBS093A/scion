@@ -287,6 +287,19 @@ class Handler(BaseHTTPRequestHandler):
             and self.headers.get("Host") == f"{local}:{self.server.server_port}"
         )
 
+    def project(self, write=False):
+        projects = getattr(self.server, "projects", {})
+        name = self.headers.get("X-Scion-Project")
+        if not projects:
+            if name:
+                raise ValueError("Unknown project")
+            return None, self.server.missions
+        if name is None and not write:
+            name = next(iter(projects))
+        if name not in projects:
+            raise ValueError("Select a configured project")
+        return name, projects[name]
+
     def do_GET(self):
         if not self.allowed():
             return self.respond({}, 403)
@@ -299,10 +312,14 @@ class Handler(BaseHTTPRequestHandler):
         query = parse_qs(url.query)
         key = query.get("id", [""])[0]
         try:
+            name, missions = self.project()
             if url.path == "/state":
-                return self.respond(self.server.missions.state(key))
+                state = missions.state(key)
+                if name:
+                    state.update(project=name, projects=list(self.server.projects))
+                return self.respond(state)
             if url.path == "/patch":
-                return self.respond(self.server.missions.patch(key, query["task"][0]))
+                return self.respond(missions.patch(key, query["task"][0]))
         except (OSError, ValueError, KeyError):
             return self.respond({"error": "Brak danych"}, 404)
         return self.respond({}, 404)
@@ -322,15 +339,42 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(size))
             if not isinstance(body, dict):
                 raise TypeError("Invalid input")
+            _, missions = self.project(write=True)
             if body["action"] == "plan":
-                return self.respond(self.server.missions.propose(body.get("goal")))
+                return self.respond(missions.propose(body.get("goal")))
             return self.respond(
-                self.server.missions.action(
-                    body["action"], body.get("id"), body.get("approval")
-                )
+                missions.action(body["action"], body.get("id"), body.get("approval"))
             )
         except (KeyError, TypeError, ValueError, OSError) as e:
             return self.respond({"error": str(e)}, 409)
+
+
+def load_projects(manifest, root, jobs):
+    entries = json.loads(manifest.read_text())
+    if not isinstance(entries, dict) or not entries:
+        raise ValueError("Expected project mapping")
+    projects = {}
+    seen = set()
+    for name, item in entries.items():
+        valid(name)
+        repo = (manifest.parent / item["repo"]).resolve(strict=True)
+        if (
+            repo in seen
+            or root.resolve().is_relative_to(repo)
+            or repo.is_relative_to(root.resolve())
+        ):
+            raise ValueError("Use distinct repositories outside the mission root")
+        if (
+            Path(
+                run("git", "rev-parse", "--show-toplevel", cwd=repo).decode().strip()
+            ).resolve()
+            != repo
+        ):
+            raise ValueError("Expected Git repository root")
+        seen.add(repo)
+        config = json.loads((manifest.parent / item["config"]).read_text())
+        projects[name] = Missions(root / name, repo, config, jobs=jobs)
+    return projects
 
 
 def main():
@@ -339,6 +383,7 @@ def main():
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--bind", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1")
     parser.add_argument("--allow-client", type=IPv4Address, action="append", default=[])
+    parser.add_argument("--projects", type=Path)
     parser.add_argument("--repo", type=Path)
     parser.add_argument("--config", type=Path)
     parser.add_argument("--plan", type=Path)
@@ -348,7 +393,13 @@ def main():
     args = parser.parse_args()
     if args.bind == "0.0.0.0" and not args.allow_client:
         parser.error("Provide --allow-client for LAN access")
-    if args.demo:
+    projects = {}
+    if args.projects:
+        if args.demo or args.goals or args.repo or args.plan or args.config:
+            parser.error("Use --projects alone with --root and server options")
+        projects = load_projects(args.projects, args.root, args.jobs)
+        missions = next(iter(projects.values()))
+    elif args.demo:
         if args.repo or args.config or args.plan or args.goals:
             parser.error("Demo uses a dedicated repository")
         missions = Missions(args.root, jobs=args.jobs)
@@ -366,16 +417,18 @@ def main():
         )
     with ThreadingHTTPServer((args.bind, args.port), Handler) as server:
         server.clients = {"127.0.0.1", *map(str, args.allow_client)}
+        server.projects = projects
         server.missions = missions
         if args.demo and not missions.runs():
             missions.action("start", None)
         try:
             server.serve_forever()
         finally:
-            with missions.cond:
-                if missions.current:
-                    missions.control = "stopping"
-                    missions.cond.notify_all()
+            for project in projects.values() or [missions]:
+                with project.cond:
+                    if project.current:
+                        project.control = "stopping"
+                        project.cond.notify_all()
 
 
 if __name__ == "__main__":

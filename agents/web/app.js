@@ -53,7 +53,9 @@ function flash(message) {
   $("alert").textContent = message || "";
   $("alert").hidden = !message;
 }
-async function request(url, opts) {
+let projectName = new URLSearchParams(location.search).get("project");
+async function request(url, opts = {}) {
+  if (projectName) opts.headers = {...opts.headers, "X-Scion-Project": projectName};
   const res = await fetch(url, opts),
     json = await res.json();
   if (!res.ok) throw Error(json.error || "Błąd połączenia");
@@ -385,6 +387,14 @@ function render(next) {
     $("viewport").scrollLeft = 0;
   }
   const mode = data.control;
+  if (data.projects && $("projects").hidden) {
+    projectName = data.project;
+    const select = $("projects");
+    select.replaceChildren(...data.projects.map(name => new Option(name, name)));
+    select.value = projectName;
+    select.hidden = data.projects.length < 2;
+    select.onchange = () => location.search = new URLSearchParams({project: select.value});
+  }
   $("mode").textContent = data.demo ? "DEMO" : "GIT";
   $("title").textContent = data.demo ? "Koszyk i dostawa" : data.repo;
   $("project").textContent =

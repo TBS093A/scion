@@ -11,7 +11,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from mission import Handler, Missions
+from mission import Handler, Missions, load_projects
 from scion_agents import run
 
 
@@ -122,6 +122,24 @@ class MissionTests(unittest.TestCase):
         self.assertEqual(self.m.state(key)["run"]["state"], "stopped")
         self.assertFalse(run("git", "branch", "--list", "agents/*", cwd=self.m.repo))
 
+    def test_project_history_isolation(self):
+        base = self.m.base
+        cfg = base / "config.json"
+        cfg.write_text(json.dumps(dict(self.m.config, planner={"driver": "codex"})))
+        manifest = base / "registry.json"
+        for name in ("alpha", "beta"):
+            run("git", "init", name, cwd=base)
+        manifest.write_text(
+            json.dumps(
+                {name: {"repo": name, "config": cfg.name} for name in ("alpha", "beta")}
+            )
+        )
+        projects = load_projects(manifest, base / "runs", 1)
+        for obj in projects.values():
+            self.addCleanup(obj.lock.close)
+        self.assertNotEqual(projects["alpha"].base, projects["beta"].base)
+        self.assertEqual(projects["beta"].state("")["repo"], "beta")
+
     def test_http_boundaries(self):
         with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
             server.missions = self.m
@@ -159,6 +177,18 @@ class MissionTests(unittest.TestCase):
                     ),
                     403,
                 )
+                server.projects = {"alpha": self.m}
+                self.assertEqual(
+                    request("GET", "/state", {"X-Scion-Project": "alpha"}), 200
+                )
+                self.assertEqual(
+                    request("GET", "/state", {"X-Scion-Project": "../cart"}), 404
+                )
+                headers = {
+                    "Origin": f"http://127.0.0.1:{server.server_port}",
+                    "X-Scion": "control",
+                }
+                self.assertEqual(request("POST", "/control", headers), 409)
                 self.assertEqual(self.m.runs(), [])
             finally:
                 server.shutdown()

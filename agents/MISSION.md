@@ -81,3 +81,22 @@ host. It has no login and local programs can control it. Avoid public proxies.
   tested runs produce a local agents/run-* branch. Nothing is pushed.
 - History survives server restarts. Interrupted runs are visible but cannot
   resume after shutdown. Inspect the worktrees before starting another run.
+
+### Multiple projects
+
+Use `agents/mission --root /srv/scion-runs --projects /srv/registry.json`
+with a trusted local manifest. Paths resolve from its directory.
+
+```json
+{
+  "service": {"repo":"service", "config":"service/agents/codex.json"},
+  "client": {"repo":"client", "config":"client-config.json"}
+}
+```
+
+The selector reloads the dashboard with a project ID. The server accepts
+only listed IDs in X-Scion-Project and requires one for control requests.
+Each ID gets an independent history, draft, lock, worker pool and job limit
+under the run root. Do not reuse IDs for other repositories. All allowed
+clients can access all registered projects. Use separate servers for
+different access policies. Single-project flags retain their old layout.
