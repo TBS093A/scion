@@ -8,6 +8,8 @@ returned working directories on the same host.
 For parallel execution, dependency scheduling and tested Git branches, see the
 [Agent Orchestrator guide](ORCHESTRATOR.md).
 
+Use [Mission Control](MISSION.md) for a local dashboard, task graph and run controls.
+
 ## Start
 
 From the checkout containing this server, use Python 3.11+ and Git 2.40+.

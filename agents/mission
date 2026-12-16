@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+project=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+PATH="$project/target/agents-env/bin:$PATH"
+export PATH
+exec "$project/target/agents-env/bin/python" "$project/agents/mission.py" "$@"

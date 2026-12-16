@@ -195,8 +195,13 @@ Goal: {goal}"""
     return {"plan": str(root / "plan.json"), "usage": usage(log)}
 
 
+class RunStopped(RuntimeError):
+    """The operator stopped the run at a safe checkpoint."""
+
+
 class Orchestrator:
-    def __init__(self, pool, config, jobs, timeout):
+    def __init__(self, pool, config, jobs, timeout, checkpoint=None):
+        self.checkpoint = checkpoint or (lambda final=False: None)
         self.pool = pool
         self.config = config
         self.jobs = jobs
@@ -301,6 +306,7 @@ Task: {task["title"]}"""
             self.save()
             with ThreadPoolExecutor(max_workers=self.jobs) as executor:
                 while pending:
+                    self.checkpoint()
                     wave = []
                     for key, task in pending.items():
                         # Recompute after each reservation to skip newly blocked paths.
@@ -338,6 +344,7 @@ Task: {task["title"]}"""
                     if any("error" in records[k] for k in wave):
                         raise RuntimeError("Worker failed. Inspect task errors.")
                     for key in wave:
+                        self.checkpoint()
                         entry = records[key]
                         entry["state"] = "testing"
                         self.save()
@@ -348,10 +355,13 @@ Task: {task["title"]}"""
                         del leases[key], pending[key]
                         entry.update(state="tested", commit=head)
                         self.save()
+            self.checkpoint(final=True)
             run("git", "update-ref", ref, head, "0" * len(head), cwd=self.pool.repo)
             self.status.update(state="complete", head=head)
         except (Exception, KeyboardInterrupt) as e:
-            self.status.update(state="failed", error=str(e))
+            self.status.update(
+                state="stopped" if isinstance(e, RunStopped) else "failed", error=str(e)
+            )
             for key, token in leases.items():
                 if records[key]["state"] == "testing":
                     records[key].update(state="failed", error=str(e))
