@@ -75,6 +75,43 @@ class MissionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             m.action("start", None, token)
 
+    def test_recover_requires_new_approval(self):
+        plan = self.m.plan
+        config = self.m.config
+        config["planner"] = {"driver": "codex"}
+        gate = self.m.base / "allow"
+        config["checks"] = [
+            [
+                sys.executable,
+                "-c",
+                f"from pathlib import Path; assert Path({str(gate)!r}).exists()",
+            ]
+        ]
+        m = Missions(self.m.base / "live", self.m.repo, config)
+        self.m = m
+        self.addCleanup(m.lock.close)
+        m.plan = plan
+        m.draft = {
+            "state": "ready",
+            "id": "old",
+            "goal": "demo",
+            "usage": {},
+            "base": "HEAD",
+        }
+        key = m.action("start", None, "old")["id"]
+        self.wait()
+        self.assertEqual(m.state(key)["run"]["state"], "failed")
+        token = m.action("recover", key)["draft"]
+        self.assertIsNone(m.current)
+        with self.assertRaises(ValueError):
+            m.action("start", None, "old")
+        gate.touch()
+        new = m.action("start", None, token)["id"]
+        self.wait()
+        status = m.state(new)["run"]
+        self.assertEqual(status["state"], "complete")
+        self.assertEqual(status["resumed_from"], key)
+
     def test_demo_rejects_goals(self):
         with self.assertRaises(ValueError):
             self.m.propose("Do something")

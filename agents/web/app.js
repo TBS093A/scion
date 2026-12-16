@@ -424,6 +424,10 @@ function render(next) {
 
   const draft = data.draft || {};
   const reviewing = data.planner && !data.id && draft.state === "ready";
+  $("recover").hidden = !(data.planner && !data.current && run.policy &&
+    ["failed", "stopped", "interrupted"].includes(run.state) &&
+    !["planning", "ready"].includes(draft.state) && run.tested_order?.length < plan.length);
+  $("recover").disabled = busy;
   $("goals").hidden = !data.planner;
   $("board").hidden = !plan.length;
   $("start").hidden = !!data.planner && !reviewing;
@@ -441,7 +445,7 @@ function render(next) {
         : draft.state === "failed"
           ? draft.error
           : reviewing
-            ? "Plan do akceptacji · " +
+            ? (draft.resumed_from ? "Wznowienie z nowym limitem · " : "Plan do akceptacji · ") +
               draft.base.slice(0, 9) +
               " · " +
               draft.goal
@@ -469,7 +473,7 @@ function render(next) {
     ["pausing", "paused", "stopping"].includes(mode) ? mode : run.state,
   );
   flash(
-    run.error ||
+    run.review?.findings?.join(" · ") || run.error ||
       (mode === "pausing" || mode === "stopping"
         ? "Zmiana nastąpi po zakończeniu bieżącej grupy zadań lub kontroli."
         : data.current && data.current !== data.id
@@ -522,7 +526,7 @@ async function control(a) {
         goal: a === "plan" ? goalText : undefined,
       }),
     });
-    chosen = a === "plan" ? "draft" : r.id;
+    chosen = ["plan", "recover"].includes(a) ? "draft" : r.id;
   } catch (e) {
     window.alert(e.message);
   } finally {
@@ -547,6 +551,7 @@ $("history").onchange = (e) => {
   chosen = e.target.value;
   refresh();
 };
+$("recover").onclick = () => control("recover");
 $("pause").onclick = () =>
   control(data.control === "running" ? "pause" : "resume");
 $("stop").onclick = $("start").onclick = (e) => {

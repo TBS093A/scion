@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from mission_demo import demo
 from orchestrator import Orchestrator, RunStopped, plan_goal, validate
+from recovery import resume_plan
 from scion_agents import Pool, run, valid
 
 WEB = Path(__file__).with_name("web")
@@ -132,6 +133,27 @@ class Missions:
 
     def action(self, action, key, approval=None):
         with self.cond:
+            if action == "recover":
+                if (
+                    not self.goals
+                    or self.current
+                    or self.draft.get("state") in ("planning", "ready")
+                    or key not in self.runs()
+                ):
+                    raise ValueError("Nie można przygotować wznowienia")
+                previous = self.base / key
+                plan, base, original = resume_plan(previous, self.repo, self.config)
+                validate(plan, self.config)
+                self.plan = plan
+                self.draft = {
+                    "state": "ready",
+                    "id": "draft-" + secrets.token_hex(10),
+                    "goal": read(previous / ".run.json", {}).get("goal", key),
+                    "base": base,
+                    "review_base": original,
+                    "resumed_from": key,
+                }
+                return {"draft": self.draft["id"]}
             if action == "start" and self.current is None:
                 if self.goals and (
                     self.draft.get("state") != "ready" or approval != self.draft["id"]
@@ -146,7 +168,13 @@ class Missions:
                 )
                 if self.goals:
                     runner.status["goal"] = self.draft["goal"]
-                    runner.status["planner_usage"] = self.draft["usage"]
+                    if "resumed_from" in self.draft:
+                        runner.status.update(
+                            resumed_from=self.draft["resumed_from"],
+                            review_base=self.draft["review_base"],
+                        )
+                    else:
+                        runner.status["planner_usage"] = self.draft["usage"]
                     self.draft["state"] = "accepted"
                 runner.save()
                 self.current = key
@@ -345,7 +373,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(
                 missions.action(body["action"], body.get("id"), body.get("approval"))
             )
-        except (KeyError, TypeError, ValueError, OSError) as e:
+        except (
+            KeyError,
+            TypeError,
+            ValueError,
+            OSError,
+            RuntimeError,
+            subprocess.SubprocessError,
+        ) as e:
             return self.respond({"error": str(e)}, 409)
 
 

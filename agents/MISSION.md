@@ -100,3 +100,12 @@ Each ID gets an independent history, draft, lock, worker pool and job limit
 under the run root. Do not reuse IDs for other repositories. All allowed
 clients can access all registered projects. Use separate servers for
 different access policies. Single-project flags retain their old layout.
+
+### Recover a failed mission
+
+For a compatible interrupted or failed run with pending tasks, select
+**Przygotuj wznowienie** in the live history. The server verifies the
+checkpoint locally, without another planner call. Inspect the remaining
+tasks and pinned base, then approve the new draft. Previous approvals cannot
+start it. A resumed run has a new allowance. A pending draft must first be
+resolved. See [checkpoint requirements](ORCHESTRATOR.md#recover-an-interrupted-run).
