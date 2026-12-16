@@ -102,7 +102,7 @@ The separate native bridge test is documented in the agent guide.
 ### Recover an interrupted run
 
 Set `"retries": 1` or `2` in the operator config to repeat a failed worker
-command only when its checkout still has no reportable edits. Default is zero.
+command only when its checkout still has no changes, including ignored artifacts. Default is zero.
 Each attempt has its own log. Scope violations and check failures require
 inspection. A retry may incur another provider charge.
 
@@ -116,7 +116,7 @@ agents/orchestrate --repo "$PWD" --root "$HOME/Projects/scion-live/recovered" \
 ```
 
 This reuses the tested prefix pinned under `refs/scion/checkpoints/`.
-Unverified tasks run again from that prefix. Old workspaces stay available.
+Successful runs release their own temporary ref. Unverified tasks run again from that prefix. Old workspaces stay available.
 The local operator must trust the run directory and config. Hashes detect
 accidental mismatches, they are not signatures. Runs created before checkpoint
 support cannot be resumed. If all tasks already passed, inspect the pinned

@@ -296,7 +296,12 @@ class Orchestrator:
             ):
                 break
             # A worker that wrote even a partial patch needs inspection.
-            if self.pool.changes(task["id"]):
+            if (
+                self.pool.changes(task["id"])
+                or run("git", "status", "--porcelain=v1", "--ignored", "-z", cwd=path)
+                or run("git", "rev-parse", "HEAD", cwd=path).decode().strip()
+                != self.status["tasks"][task["id"]]["base"]
+            ):
                 break
             time.sleep(2**i)
             try:
@@ -555,6 +560,11 @@ Return only JSON with exactly two fields: approved (boolean) and findings (list 
             self.checkpoint(final=True)
             run("git", "update-ref", ref, head, "0" * len(head), cwd=self.pool.repo)
             self.status.update(state="complete", head=head)
+            try:
+                run("git", "update-ref", "-d", pin, head, cwd=self.pool.repo)
+                self.status.pop("checkpoint_ref")
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                self.status["checkpoint_retained"] = True
             if self.config.get("cleanup_verified"):
                 self.cleanup()
         except (Exception, KeyboardInterrupt) as e:

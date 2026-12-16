@@ -206,6 +206,15 @@ Path("a").write_text("a")
         self.assertEqual(len(task_result["attempts"]), 2)
         self.assertEqual(task_result["usage"]["input_tokens"], 16)
 
+    def test_ignored_artifacts_prevent_retry(self):
+        git(self.repo, "config", "core.excludesFile", str(self.base / "ignore"))
+        (self.base / "ignore").write_text("ignored\n")
+        self.config["retries"] = 1
+        self.config["workers"]["a"] = script(
+            "open('ignored','w').write('a'); raise SystemExit(2)"
+        )
+        self.assertEqual(len(self.assert_rejected()["tasks"]["a"]["attempts"]), 1)
+
     def test_partial_failure_is_not_retried(self):
         self.config["retries"] = 2
         self.config["workers"]["a"] = script(
@@ -225,6 +234,10 @@ Path("a").write_text("a")
         )
         result = self.assert_rejected([task("a"), task("b", ["a"])])
         self.assertEqual(result["tested_order"], ["a"])
+        self.assertEqual(
+            git(self.repo, "rev-parse", result["checkpoint_ref"]),
+            result["tasks"]["a"]["commit"],
+        )
         with self.assertRaises(ValueError):
             resume_plan(self.pool.root, self.repo, dict(self.config, retries=1))
         remaining, base, original = resume_plan(self.pool.root, self.repo, self.config)
