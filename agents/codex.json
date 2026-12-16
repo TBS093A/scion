@@ -4,8 +4,10 @@
     "implementation": {"driver":"codex","role":"Implement focused changes to Scion"},
     "verification": {"driver":"codex","role":"Add tests, regression coverage and documentation"}
   },
+  "worker_guidance": "Run only focused unit checks with a 30 second timeout. The orchestrator runs full discovery including MCP stdio and HTTP tests outside the worker sandbox. Leave those integration tests to the orchestrator.",
+  "cleanup_verified": true,
   "checks":[
     ["git","diff","--cached","--check"],
-    ["python","-m","unittest","discover","-s","agents"]
+    ["env","PYTHONDONTWRITEBYTECODE=1","python","-m","unittest","discover","-s","agents"]
   ]
 }

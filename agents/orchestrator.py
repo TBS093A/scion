@@ -316,7 +316,9 @@ class Orchestrator:
         log = self.root / (key + (f".retry-{index}" if index else "") + ".log")
         prompt = f"""Implement this task in the current checkout. Do not commit or push.
 Edit only these paths: {json.dumps(task["paths"])}. Dependencies are already in HEAD.
-Task: {task["title"]}"""
+Task: {task["title"]}
+Stay within the checkout. Do not start other agents or models.
+{self.config.get("worker_guidance", "")}"""
         started = time.monotonic()
         result = {}
         invoking = True
