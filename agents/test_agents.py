@@ -50,7 +50,12 @@ class Workspaces(unittest.TestCase):
         return Path(self.pool.create(name, "edit files", backend, "main")["path"])
 
     def assert_state_counts(self, board, *, ready=0, blocked=0, running=0, done=0):
-        expected = dict(ready=ready, blocked=blocked, running=running, done=done)
+        expected = {
+            "ready": ready,
+            "blocked": blocked,
+            "running": running,
+            "done": done,
+        }
         self.assertEqual(board["state_counts"], expected)
         self.assertEqual(
             board["state_counts"],
@@ -158,7 +163,9 @@ class Workspaces(unittest.TestCase):
         self.assert_state_counts(board)
 
         self.create("a")
-        self.assertEqual(q.create("edit", "Edit file", ["shared.txt"])["state"], "ready")
+        self.assertEqual(
+            q.create("edit", "Edit file", ["shared.txt"])["state"], "ready"
+        )
         self.assert_state_counts(q.board(), ready=1)
 
         claim = q.claim("a", "worker", "edit")

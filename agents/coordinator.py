@@ -134,7 +134,9 @@ class Coordinator:
             now = self.clock()
             reservations = [t for t in tasks.values() if active(t, now)]
             task_views = [view(tasks, k, now, reservations) for k in tasks]
-            state_counts = {state: 0 for state in ("ready", "blocked", "running", "done")}
+            state_counts = {
+                state: 0 for state in ("ready", "blocked", "running", "done")
+            }
             for task in task_views:
                 state_counts[task["state"]] += 1
             return {
