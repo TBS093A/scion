@@ -96,6 +96,70 @@ Create workspaces first, then use these MCP calls for a handoff.
   reservations. It can flag pre-existing changes, including changes waiting
   for handoff. Inspect reported workspace errors as well.
 
+`Coordinator.board()` and the MCP `task_list` tool return the same board response.
+The additive `state_counts` field summarizes the states of the returned `tasks`
+at the response's `as_of` timestamp (Unix seconds). It always includes `ready`,
+`blocked`, `running`, and `done`, using zero for states with no tasks, including
+on an empty board. The counts sum to the number of tasks. The existing `tasks`,
+`planned_overlaps`, and `as_of` fields are retained.
+
+Completed tasks count as `done`; unfinished tasks with an unexpired lease count
+as `running`. Other tasks count as `blocked` when they have unmet dependencies
+or path conflicts with active reservations, and as `ready` otherwise. A planned
+overlap alone does not make a task `blocked`. At or after lease expiration, the
+task stops counting as `running`, no longer reserves its paths, and is evaluated
+as `ready` or `blocked` using the same dependency and conflict rules. Its task
+view includes `expired: true`; expiration is not a separate state.
+
+For example, at `as_of: 140`, `parser` is running and `review` is blocked by both
+its dependency on `parser` and their overlapping paths. The `docs` lease expired
+at 140, so it is ready again. There are no completed tasks:
+
+```json
+{
+  "tasks": [
+    {
+      "id": "parser",
+      "title": "Fix parser",
+      "paths": ["src/parser"],
+      "depends_on": [],
+      "created_at": 100,
+      "workspace": "parser",
+      "agent": "worker-1",
+      "expires_at": 1000,
+      "state": "running"
+    },
+    {
+      "id": "review",
+      "title": "Review fix",
+      "paths": ["src/parser/test.rs"],
+      "depends_on": ["parser"],
+      "created_at": 101,
+      "state": "blocked",
+      "waiting_for": ["parser"],
+      "conflicts": {"parser": ["src/parser/test.rs"]}
+    },
+    {
+      "id": "docs",
+      "title": "Update documentation",
+      "paths": ["docs"],
+      "depends_on": [],
+      "created_at": 102,
+      "expires_at": 140,
+      "expired": true,
+      "previous_workspace": "docs",
+      "previous_agent": "worker-3",
+      "state": "ready",
+      "waiting_for": [],
+      "conflicts": {}
+    }
+  ],
+  "planned_overlaps": {"src/parser": ["parser", "review"]},
+  "as_of": 140,
+  "state_counts": {"ready": 1, "blocked": 1, "running": 1, "done": 0}
+}
+```
+
 ## Scope and storage
 
 - This bridge transfers file changes including binary patches in either

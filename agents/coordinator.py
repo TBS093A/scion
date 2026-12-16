@@ -133,10 +133,15 @@ class Coordinator:
             tasks = self._load()
             now = self.clock()
             reservations = [t for t in tasks.values() if active(t, now)]
+            task_views = [view(tasks, k, now, reservations) for k in tasks]
+            state_counts = {state: 0 for state in ("ready", "blocked", "running", "done")}
+            for task in task_views:
+                state_counts[task["state"]] += 1
             return {
-                "tasks": [view(tasks, k, now, reservations) for k in tasks],
+                "tasks": task_views,
                 "planned_overlaps": planned_overlaps(tasks),
                 "as_of": now,
+                "state_counts": state_counts,
             }
 
     def claim(self, workspace, agent, task_id=None, ttl=900):
