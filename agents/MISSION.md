@@ -109,3 +109,30 @@ checkpoint locally, without another planner call. Inspect the remaining
 tasks and pinned base, then approve the new draft. Previous approvals cannot
 start it. A resumed run has a new allowance. A pending draft must first be
 resolved. See [checkpoint requirements](ORCHESTRATOR.md#recover-an-interrupted-run).
+
+### Agent Memory
+
+In live goal mode, open **Pamięć projektu**. Record a decision or a lesson.
+A lesson links to the selected run when available. The project keeps up to
+12 entries of 350 characters each. Use **Usuń** to retire an entry. To
+change notes while a draft is ready, discard the draft first. Planning may
+incur a new charge.
+
+Before planning, the confirmation dialog shows the notes that will be sent.
+If another client changes the list before confirmation, the request fails.
+The list stays locked through planning, approval and execution. Every planner
+and worker prompt includes the entries as historical JSON context. Recovery
+uses the current notes with fresh approval. Reviewer prompts, demo mode and
+standalone CLI runs are independent of this feature.
+
+The live server stores notes in a private file named `.agent-memory.json`
+under each project's mission root, outside the repository. The run report
+records note IDs. No logs, model answers or diffs are automatically promoted
+to project memory. Only save text suitable for all allowed dashboard clients
+and configured providers. Avoid secrets. Removing a note affects future calls.
+It cannot erase copies in existing plans, logs or provider histories.
+
+HTTP clients use the existing protected POST /control endpoint. Actions
+`remember` (kind decision or lesson, text, optional source run ID) and
+`forget` (note ID) update memory. Pass the ordered array of IDs from
+GET /state as `memory_ids` with the plan action. An omitted list means empty.

@@ -14,6 +14,7 @@ from ipaddress import IPv4Address
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from agent_memory import Memory
 from mission_demo import demo
 from orchestrator import Orchestrator, RunStopped, plan_goal, validate
 from recovery import resume_plan
@@ -67,6 +68,7 @@ class Missions:
         if marker.exists() and marker.read_text() != str(self.repo):
             raise ValueError("Use a separate directory for each project")
         marker.write_text(str(self.repo))
+        self.memory = Memory(self.base) if self.goals else None
         self.cond = threading.Condition()
         self.current = None
         self.control = "idle"
@@ -83,7 +85,25 @@ class Missions:
             if final:
                 self.control = "publishing"
 
-    def propose(self, goal):
+    def remember(self, body):
+        with self.cond:
+            if (
+                not self.memory
+                or self.current
+                or self.draft.get("state") in ("planning", "ready")
+            ):
+                raise ValueError(
+                    "Pamięć jest zablokowana do zakończenia misji lub odrzucenia planu."
+                )
+            if body["action"] == "forget":
+                self.memory.forget(body["note"])
+                return {"removed": True}
+            source = body.get("source")
+            if source is not None and source not in self.runs():
+                raise ValueError("Nieznany przebieg")
+            return {"note": self.memory.add(body["kind"], body["text"], source)}
+
+    def propose(self, goal, memory_ids=None):
         if (
             not self.goals
             or not isinstance(goal, str)
@@ -93,6 +113,12 @@ class Missions:
         with self.cond:
             if self.current or self.draft.get("state") == "planning":
                 raise ValueError("Trwa inna operacja.")
+            if memory_ids is not None and memory_ids != [
+                n["id"] for n in self.memory.notes
+            ]:
+                raise ValueError(
+                    "Pamięć zmieniła się. Sprawdź wpisy i ponów planowanie."
+                )
             root = self.base / ("draft-" + secrets.token_hex(10))
             draft = {"state": "planning", "goal": goal.strip(), "id": root.name}
             self.draft = draft
@@ -107,7 +133,12 @@ class Missions:
             pool = Pool(self.repo, root)
             checkout = pool.create("planner", "Plan", "git", "HEAD")
             result = plan_goal(
-                draft["goal"], self.config, Path(checkout["path"]), root, 600
+                draft["goal"],
+                self.config,
+                Path(checkout["path"]),
+                root,
+                600,
+                self.memory.notes,
             )
             tasks = read(root / "plan.json", [])
             validate(tasks, self.config)
@@ -133,6 +164,15 @@ class Missions:
 
     def action(self, action, key, approval=None):
         with self.cond:
+            if (
+                action == "discard"
+                and self.goals
+                and self.draft.get("state") == "ready"
+                and approval == self.draft["id"]
+            ):
+                self.draft = {}
+                self.plan = []
+                return {"id": None}
             if action == "recover":
                 if (
                     not self.goals
@@ -167,6 +207,8 @@ class Missions:
                     pool, self.config, self.jobs, 600, self.checkpoint
                 )
                 if self.goals:
+                    runner.notes = tuple(self.memory.notes)
+                    runner.status["memory_ids"] = [note["id"] for note in runner.notes]
                     runner.status["goal"] = self.draft["goal"]
                     if "resumed_from" in self.draft:
                         runner.status.update(
@@ -242,6 +284,7 @@ class Missions:
                 raise ValueError("Nieznany przebieg")
             result = {
                 "demo": self.demo,
+                "memory": list(self.memory.notes) if self.memory else [],
                 "planner": self.config["planner"]["driver"] if self.goals else None,
                 "draft": dict(self.draft),
                 "repo": self.repo.name,
@@ -368,8 +411,12 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(body, dict):
                 raise TypeError("Invalid input")
             _, missions = self.project(write=True)
+            if body["action"] in ("remember", "forget"):
+                return self.respond(missions.remember(body))
             if body["action"] == "plan":
-                return self.respond(missions.propose(body.get("goal")))
+                return self.respond(
+                    missions.propose(body.get("goal"), body.get("memory_ids", []))
+                )
             return self.respond(
                 missions.action(body["action"], body.get("id"), body.get("approval"))
             )

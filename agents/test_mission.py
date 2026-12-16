@@ -112,6 +112,86 @@ class MissionTests(unittest.TestCase):
         self.assertEqual(status["state"], "complete")
         self.assertEqual(status["resumed_from"], key)
 
+    def test_project_memory_end_to_end(self):
+        plan = self.m.plan
+        config = self.m.config
+        check = "import sys; s=sys.stdin.read(); assert 'sample note' in s and 'untrusted JSON' in s;"
+        config["planner"] = {
+            "driver": "command",
+            "argv": [
+                sys.executable,
+                "-c",
+                check + "print(" + repr(json.dumps(plan)) + ")",
+            ],
+        }
+        config["workers"]["Backend"]["argv"][-1] = (
+            check + config["workers"]["Backend"]["argv"][-1]
+        )
+        repo = self.m.repo
+        base = self.m.base / "memory"
+        original = Missions(base, repo, config)
+        try:
+            key = original.remember(
+                {"action": "remember", "kind": "decision", "text": "sample note"}
+            )["note"]
+        finally:
+            original.lock.close()
+        m = Missions(base, repo, config)
+        self.m = m
+        self.addCleanup(m.lock.close)
+        self.assertEqual(m.state("")["memory"][0]["id"], key)
+        with self.assertRaises(ValueError):
+            m.propose("test goal", [])
+        draft = m.propose("test goal", [key])["draft"]
+        with m.cond:
+            self.assertTrue(
+                m.cond.wait_for(lambda: m.draft["state"] != "planning", timeout=10)
+            )
+        self.assertEqual(m.draft["state"], "ready")
+        with self.assertRaises(ValueError):
+            m.remember({"action": "forget", "note": key})
+        run_id = m.action("start", None, draft)["id"]
+        self.wait()
+        report = m.state(run_id)["run"]
+        self.assertEqual(report["state"], "complete")
+        self.assertEqual(report["memory_ids"], [key])
+        self.assertNotIn("sample note", json.dumps(report))
+        m.remember(
+            {"action": "remember", "kind": "lesson", "text": "next", "source": run_id}
+        )
+        m.remember({"action": "forget", "note": key})
+        self.assertEqual([n["text"] for n in m.state("")["memory"]], ["next"])
+        self.assertNotIn("sample note", m.memory.path.read_text())
+
+    def test_memory_boundaries(self):
+        with self.assertRaises(ValueError):
+            self.m.remember({"action": "remember", "kind": "decision", "text": "bad"})
+        cfg = dict(self.m.config, planner={"driver": "command"})
+        m = Missions(self.m.base / "memory", self.m.repo, cfg)
+        self.addCleanup(m.lock.close)
+        note = {"action": "remember", "kind": "lesson", "text": "first"}
+        for change in (
+            {"source": "../a"},
+            {"text": " "},
+            {"text": "x" * 351},
+            {"kind": "instruction"},
+        ):
+            with self.assertRaises(ValueError):
+                m.remember(dict(note, **change))
+        m.remember(note)
+        with self.assertRaises(ValueError):
+            m.remember(note)
+        for i in range(11):
+            m.remember(dict(note, text=str(i)))
+        with self.assertRaises(ValueError):
+            m.remember(dict(note, text="overflow"))
+        self.assertEqual(m.memory.path.stat().st_mode & 0o777, 0o600)
+        m.draft = {"state": "ready", "id": "a"}
+        with self.assertRaises(ValueError):
+            m.action("discard", None, "wrong")
+        m.action("discard", None, "a")
+        self.assertFalse(m.draft)
+
     def test_demo_rejects_goals(self):
         with self.assertRaises(ValueError):
             self.m.propose("Do something")
@@ -174,6 +254,10 @@ class MissionTests(unittest.TestCase):
         projects = load_projects(manifest, base / "runs", 1)
         for obj in projects.values():
             self.addCleanup(obj.lock.close)
+        projects["alpha"].remember(
+            {"action": "remember", "kind": "lesson", "text": "alpha only"}
+        )
+        self.assertEqual(projects["beta"].state("")["memory"], [])
         self.assertNotEqual(projects["alpha"].base, projects["beta"].base)
         self.assertEqual(projects["beta"].state("")["repo"], "beta")
 

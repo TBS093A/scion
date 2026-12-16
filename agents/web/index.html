@@ -43,6 +43,21 @@
           ><button id="start" class="primary" disabled>▶　Nowy przebieg</button>
         </div>
       </section>
+      <details class="panel" id="memory" hidden>
+        <summary>Pamięć projektu <span id="memoryCount" class="tag"></span></summary>
+        <p id="memoryHint">Wpisy trafią do modelu planującego i wykonawców kolejnych misji. Nie zapisuj sekretów.</p>
+        <div id="notes"></div>
+        <form id="noteForm">
+          <select id="noteKind" aria-label="Rodzaj wpisu">
+            <option value="decision">Decyzja</option>
+            <option value="lesson">Wniosek</option>
+          </select>
+          <input id="noteText" maxlength="350" required placeholder="Co powinni pamiętać agenci?" aria-label="Treść wpisu" />
+          <button id="saveNote" type="submit">Zapisz wpis</button>
+        </form>
+        <p id="memoryStatus" role="status"></p>
+        <button id="discard" hidden>Odrzuć plan i odblokuj pamięć</button>
+      </details>
       <section id="goals" class="panel" hidden>
         <div class="row">
           <label for="goal">Cel projektu</label

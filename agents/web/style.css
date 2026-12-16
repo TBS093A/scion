@@ -667,3 +667,16 @@ dialog .actions {
     padding: 16px;
   }
 }
+
+#memory { padding: 14px 22px; margin-bottom: 14px; }
+#memory summary { font-weight: 600; cursor: pointer; }
+#memoryCount { margin-left: 8px; color: var(--lime); }
+#memory p { color: var(--sub); margin: 10px 0; }
+#memoryStatus:empty { display: none; }
+#notes article, #noteForm { display: flex; align-items: center; gap: 12px; }
+#notes article { border-top: 1px solid var(--edge); padding: 10px 0; }
+#notes article > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#notes small { color: var(--blue); display: block; font-family: var(--mono); }
+#noteForm { flex-wrap: wrap; margin-top: 12px; }
+#noteText { flex: 1 1 240px; min-width: 0; padding: 10px; color: inherit; background: var(--bg); border: 1px solid var(--edge); border-radius: 8px; }
+#noteText:focus { outline: 1px solid var(--lime); }

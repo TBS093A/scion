@@ -13,6 +13,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+from agent_memory import context
 from coordinator import scope
 from recovery import fingerprint, resume_plan
 from scion_agents import Pool, run, valid
@@ -203,7 +204,7 @@ def validate(plan, config):
         seen.add(key)
 
 
-def plan_goal(goal, config, repo, root, timeout):
+def plan_goal(goal, config, repo, root, timeout, notes=()):
     workers = {key: spec.get("role", key) for key, spec in config["workers"].items()}
     prompt = f"""Inspect this project without editing it. Decompose the goal into small changes.
 Return only a JSON array with 1-100 tasks in dependency order. Each task must produce
@@ -213,7 +214,7 @@ a file change, pass checks when integrated, and follow this shape:
 Use literal repo-relative files or directories, no globs. IDs use letters, digits,
 underscores and hyphens, start alphanumeric and are at most 63 characters.
 Workers by key and role: {json.dumps(workers)}
-Goal: {goal}"""
+{context(notes)}Goal: {goal}"""
     log = root / "planner.log"
     raw = invoke(config["planner"], repo, prompt, log, timeout, planning=True)
     plan = json.loads(raw)
@@ -228,6 +229,7 @@ class RunStopped(RuntimeError):
 
 class Orchestrator:
     def __init__(self, pool, config, jobs, timeout, checkpoint=None):
+        self.notes = ()
         self.checkpoint = checkpoint or (lambda final=False: None)
         self.pool = pool
         self.config = config
@@ -321,7 +323,7 @@ class Orchestrator:
         log = self.root / (key + (f".retry-{index}" if index else "") + ".log")
         prompt = f"""Implement this task in the current checkout. Do not commit or push.
 Edit only these paths: {json.dumps(task["paths"])}. Dependencies are already in HEAD.
-Task: {task["title"]}
+{context(self.notes)}Task: {task["title"]}
 Stay within the checkout. Do not start other agents or models.
 {self.config.get("worker_guidance", "")}"""
         started = time.monotonic()

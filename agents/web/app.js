@@ -366,11 +366,70 @@ async function detail() {
     }
   }
 }
+async function updateMemory(payload) {
+  if (busy) return;
+  busy = true;
+  try {
+    await request("/control", {
+      method: "POST",
+      headers: {"Content-Type": "application/json", "X-Scion": "control"},
+      body: JSON.stringify(payload),
+    });
+    if (payload.action === "remember") $("noteText").value = "";
+    if (payload.action === "discard") chosen = "";
+  } catch (e) {
+    window.alert(e.message);
+  } finally {
+    busy = false;
+    signature = "";
+    await refresh();
+  }
+}
+$("noteForm").onsubmit = (event) => {
+  event.preventDefault();
+  const kind = $("noteKind").value;
+  updateMemory({action: "remember", kind, text: $("noteText").value,
+    source: kind === "lesson" ? data.id : null});
+};
+$("discard").onclick = () => {
+  if (window.confirm("Odrzucić przygotowany plan? Ponowne planowanie może zużyć limit modelu."))
+    updateMemory({action: "discard", approval: data.draft.id});
+};
+function renderMemory() {
+  $("memory").hidden = !data.planner;
+  if (!data.planner) return;
+  const notes = data.memory || [];
+  const locked = !!data.current || ["planning","ready"].includes(data.draft?.state);
+  $("discard").hidden = data.draft?.state !== "ready";
+  $("memoryCount").textContent = notes.length + " / 12";
+  $("memoryStatus").textContent = locked ? "Pamięć jest zablokowana na czas planowania i pracy agentów."
+    : data.id ? "Wnioski będą powiązane z przebiegiem " + data.id + "." : "";
+  for (const field of $("noteForm").elements) field.disabled = locked || notes.length >= 12;
+  $("notes").replaceChildren(...notes.map(note => {
+    const row = document.createElement("article");
+    const content = document.createElement("div");
+    const label = document.createElement("small");
+    label.textContent = (note.kind === "decision" ? "Decyzja" : "Wniosek")
+      + (note.source ? " · " + note.source : "")
+      + (run.memory_ids?.includes(note.id) ? " · użyto w tym przebiegu" : "");
+    content.append(label, note.text);
+    const remove = document.createElement("button");
+    remove.textContent = "Usuń";
+    remove.disabled = locked;
+    remove.onclick = () => {
+      if (window.confirm("Usunąć wpis z pamięci przyszłych misji?"))
+        updateMemory({action: "forget", note: note.id});
+    };
+    row.append(content, remove);
+    return row;
+  }));
+}
 function render(next) {
   const changed = next.id !== data?.id || next.draft?.id !== data?.draft?.id;
   data = next;
   run = data.run || { state: "waiting" };
   plan = data.plan;
+  renderMemory();
   if (
     plan.length &&
     (changed || !selected || !plan.some((t) => t.id === selected))
@@ -510,7 +569,7 @@ async function refresh() {
     signature = "";
   }
 }
-let approval, goalText;
+let approval, goalText, memoryIds;
 async function control(a) {
   if (busy) return;
   busy = true;
@@ -523,6 +582,7 @@ async function control(a) {
         action: a,
         id: data.id,
         approval,
+        memory_ids: a === "plan" ? memoryIds : undefined,
         goal: a === "plan" ? goalText : undefined,
       }),
     });
@@ -591,6 +651,7 @@ $("propose").onclick = () => {
     $("hint").textContent = "Wpisz cel projektu.";
     return;
   }
+  memoryIds = (data.memory || []).map(note => note.id);
   action = "plan";
   $("modalTitle").textContent = "Przygotować plan?";
   $("modalText").textContent =
@@ -599,7 +660,7 @@ $("propose").onclick = () => {
     " przeanalizuje osobną kopię projektu " +
     data.repo +
     ". Operacja może zużyć limit lub środki. Zadania pozostaną do zatwierdzenia.\n\n" +
-    goalText;
+    goalText + (memoryIds.length ? "\n\nPamięć projektu\n" + data.memory.map(n => "• " + n.text).join("\n") : "");
   $("confirm").textContent = "Przygotuj plan";
   $("dialog").showModal();
 };
