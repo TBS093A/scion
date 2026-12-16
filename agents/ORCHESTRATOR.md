@@ -139,3 +139,14 @@ worktrees after successful publication. Worker checkouts, logs and patches
 stay in place. Extra files (including ignored build products) cause retention.
 See `cleanup` in the run record. For Python checks use `python -B` to avoid
 leaving bytecode. Failed runs keep their worktrees.
+
+### Admission limits
+
+An optional `"limits": {"tokens": 500000, "seconds": 900, "cost_usd": 5}`
+checks usage before the next wave, retry or review. Pick only the keys your
+provider supports. Missing required usage stops further calls. Tokens include
+input and output, cached input is not added twice. The web planner's usage
+counts when supplied. Separate CLI drafts and previous runs are excluded.
+A resumed run receives a fresh allowance. These limits cannot interrupt a
+running provider call or account for unfinished parallel peers. A wave can
+overshoot. Use a provider spending cap when a strict ceiling is required.

@@ -143,6 +143,19 @@ def validate(plan, config):
     retries = config.get("retries", 0)
     if type(retries) is not int or not 0 <= retries <= 2:
         raise ValueError("retries must be 0, 1 or 2")
+    limits = config.get("limits", {})
+    if not isinstance(limits, dict) or set(limits) - {"tokens", "cost_usd", "seconds"}:
+        raise ValueError("Invalid run limits")
+    for key, value in limits.items():
+        if (
+            type(value) not in (int, float)
+            or not math.isfinite(value)
+            or value <= 0
+            or (key == "tokens" and type(value) != int)
+        ):
+            raise ValueError(
+                "Limits must be positive finite numbers and tokens must be integral"
+            )
     if type(config.get("cleanup_verified", False)) is not bool:
         raise ValueError("cleanup_verified must be boolean")
     if "reviewer" in config:
@@ -235,6 +248,34 @@ class Orchestrator:
         tmp.write_text(json.dumps(self.status, indent=2) + "\n")
         tmp.replace(self.root / ".run.json")
 
+    def budget(self, extra=()):
+        limits = self.config.get("limits", {})
+        if not limits:
+            return
+        if time.time() - self.status["started_at"] >= limits.get("seconds", math.inf):
+            raise RunStopped("Run time limit reached")
+        samples = [
+            a["usage"]
+            for t in self.status["tasks"].values()
+            if t["state"] == "tested"
+            for a in t["attempts"]
+        ]
+        if "planner_usage" in self.status:
+            samples.append(self.status["planner_usage"])
+        samples.extend(a["usage"] for a in extra)
+        for key, fields in (
+            ("cost_usd", ("cost_usd",)),
+            ("tokens", ("input_tokens", "output_tokens")),
+        ):
+            if key in limits:
+                if any(field not in sample for sample in samples for field in fields):
+                    raise RunStopped(f"Provider did not report {key}")
+                if (
+                    sum(sample[field] for sample in samples for field in fields)
+                    >= limits[key]
+                ):
+                    raise RunStopped(f"Reached {key} limit")
+
     def launch(self, task, path):
         attempts = []
         total = {}
@@ -257,6 +298,11 @@ class Orchestrator:
             if self.pool.changes(task["id"]):
                 break
             time.sleep(2**i)
+            try:
+                self.budget(attempts)
+            except RunStopped as exc:
+                outcome["retry_blocked"] = str(exc)
+                break
         outcome.update(
             attempts=attempts,
             usage=total,
@@ -447,6 +493,7 @@ Return only JSON with exactly two fields: approved (boolean) and findings (list 
             with ThreadPoolExecutor(max_workers=self.jobs) as executor:
                 while pending:
                     self.checkpoint()
+                    self.budget()
                     wave = []
                     for key, task in pending.items():
                         # Recompute after each reservation to skip newly blocked paths.
@@ -499,6 +546,7 @@ Return only JSON with exactly two fields: approved (boolean) and findings (list 
                         self.save()
             if "reviewer" in self.config:
                 self.checkpoint()
+                self.budget()
                 self.review(self.status.get("review_base", self.status["base"]), head)
             self.checkpoint(final=True)
             run("git", "update-ref", ref, head, "0" * len(head), cwd=self.pool.repo)

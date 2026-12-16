@@ -49,6 +49,24 @@ class RunTests(unittest.TestCase):
         }
         self.runner = Orchestrator(self.pool, self.config, 2, 10)
 
+    def test_usage_gate_preserves_tested_prefix(self):
+        self.config["limits"] = {"tokens": 10}
+        self.config["workers"]["a"] = script("""open('a','w').write('a')
+print('{"usage":{"input_tokens":8,"cached_input_tokens":7,"output_tokens":2}}')""")
+        self.config["workers"]["b"] = script("open('b','w').write('b')")
+        with self.assertRaisesRegex(RuntimeError, "tokens limit"):
+            self.runner.execute([task("a"), task("b", ["a"])], "HEAD", "limited")
+        self.assertEqual(self.runner.status["tested_order"], ["a"])
+        self.assertNotIn("b", self.pool.names())
+
+    def test_missing_cost_blocks_review(self):
+        self.config.update(
+            limits={"cost_usd": 1}, reviewer=script("raise AssertionError")
+        )
+        with self.assertRaisesRegex(RuntimeError, "did not report cost"):
+            self.runner.execute([task("a")], "HEAD", "unpriced")
+        self.assertNotIn("verify-review", self.pool.names())
+
     def test_cleanup_verifiers_only(self):
         self.config.update(
             cleanup_verified=True,
