@@ -1,6 +1,7 @@
 """Plan and run a reviewed task graph in isolated Git worktrees on one host."""
 
 import argparse
+import fcntl
 import hashlib
 import json
 import math
@@ -13,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from coordinator import scope
+from recovery import fingerprint, resume_plan
 from scion_agents import Pool, run, valid
 
 
@@ -138,6 +140,9 @@ def validate(plan, config):
         raise ValueError("Configure 1 to 5 verification commands")
     for check in checks:
         check_argv(check)
+    retries = config.get("retries", 0)
+    if type(retries) is not int or not 0 <= retries <= 2:
+        raise ValueError("retries must be 0, 1 or 2")
     seen = set()
     for t in plan:
         if not isinstance(t, dict) or set(t) - {
@@ -223,17 +228,48 @@ class Orchestrator:
         tmp.replace(self.root / ".run.json")
 
     def launch(self, task, path):
+        attempts = []
+        total = {}
+        for i in range(1 + self.config.get("retries", 0)):
+            outcome = self.attempt(task, path, i)
+            attempts.append(
+                {
+                    k: outcome[k]
+                    for k in ("error", "usage", "worker_seconds")
+                    if k in outcome
+                }
+            )
+            for name, value in outcome["usage"].items():
+                total[name] = total.get(name, 0) + value
+            if not outcome.pop("retryable", False) or i == self.config.get(
+                "retries", 0
+            ):
+                break
+            # A worker that wrote even a partial patch needs inspection.
+            if self.pool.changes(task["id"]):
+                break
+            time.sleep(2**i)
+        outcome.update(
+            attempts=attempts,
+            usage=total,
+            worker_seconds=sum(a["worker_seconds"] for a in attempts),
+        )
+        return outcome
+
+    def attempt(self, task, path, index):
         key = task["id"]
-        log = self.root / (key + ".log")
+        log = self.root / (key + (f".retry-{index}" if index else "") + ".log")
         prompt = f"""Implement this task in the current checkout. Do not commit or push.
 Edit only these paths: {json.dumps(task["paths"])}. Dependencies are already in HEAD.
 Task: {task["title"]}"""
         started = time.monotonic()
         result = {}
+        invoking = True
         try:
             invoke(
                 self.config["workers"][task["worker"]], path, prompt, log, self.timeout
             )
+            invoking = False
             patch = self.pool.bridge(key)
             for file in patch["files"]:
                 if not any(
@@ -249,6 +285,7 @@ Task: {task["title"]}"""
             subprocess.SubprocessError,
         ) as e:
             result["error"] = str(e)
+            result["retryable"] = invoking and isinstance(e, RuntimeError)
         result["usage"] = usage(log)
         result["worker_seconds"] = round(time.monotonic() - started, 3)
         return result
@@ -279,6 +316,11 @@ Task: {task["title"]}"""
         return git("commit-tree", tree, "-p", head, "-m", f"{key}: {task['title']}")
 
     def execute(self, plan, base, name):
+        with (self.root / ".executing").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return self._execute(plan, base, name)
+
+    def _execute(self, plan, base, name):
         validate(plan, self.config)
         ref = "refs/heads/agents/" + valid(name)
         head = (
@@ -295,7 +337,16 @@ Task: {task["title"]}"""
         )
         if run("git", "for-each-ref", "--format=%(refname)", ref, cwd=self.pool.repo):
             raise ValueError("Integration branch already exists")
-        self.status.update(state="running", base=head, ref=ref)
+        pin = "refs/scion/checkpoints/" + fingerprint(str(self.root))
+        self.status.update(
+            state="running",
+            base=head,
+            ref=ref,
+            policy=fingerprint([self.config, plan]),
+            tested_order=[],
+            checkpoint_ref=pin,
+        )
+        (self.root / "plan.json").write_text(json.dumps(plan, indent=2) + "\n")
         pending = {t["id"]: t for t in plan}
         records = self.status["tasks"]
         leases = {}
@@ -353,6 +404,8 @@ Task: {task["title"]}"""
                         )
                         self.queue.update(key, leases[key], "complete", note=head)
                         del leases[key], pending[key]
+                        run("git", "update-ref", pin, head, cwd=self.pool.repo)
+                        self.status["tested_order"].append(key)
                         entry.update(state="tested", commit=head)
                         self.save()
             self.checkpoint(final=True)
@@ -386,6 +439,9 @@ def main():
     )
     parser.add_argument("--config", type=Path, required=True)
     mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument(
+        "--resume-from", type=Path, help="Previous run directory, use a fresh --root"
+    )
     mode.add_argument("--goal", help="Ask configured planner for a draft")
     mode.add_argument("--plan", type=Path, help="Reviewed JSON task array")
     parser.add_argument(
@@ -408,8 +464,11 @@ def main():
     root = args.root.resolve()
     if root.is_relative_to(repo):
         parser.error("Use a fresh root outside the repo")
-    if args.plan:
-        plan = json.loads(args.plan.read_text())
+    if args.plan or args.resume_from:
+        if args.resume_from:
+            plan, args.base = resume_plan(args.resume_from, repo, config)
+        else:
+            plan = json.loads(args.plan.read_text())
         validate(plan, config)
         if args.accept_tested is None:
             print(json.dumps({"validated": len(plan), "executed": False}))
@@ -420,9 +479,10 @@ def main():
     else:
         pool = Pool(repo, root)
         (root / "plan.json").write_text(json.dumps(plan, indent=2) + "\n")
-        result = Orchestrator(pool, config, args.jobs, args.timeout).execute(
-            plan, args.base, args.accept_tested
-        )
+        runner = Orchestrator(pool, config, args.jobs, args.timeout)
+        if args.resume_from:
+            runner.status["resumed_from"] = str(args.resume_from.resolve())
+        result = runner.execute(plan, args.base, args.accept_tested)
     print(json.dumps(result, indent=2))
 
 

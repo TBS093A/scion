@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 from orchestrator import Orchestrator, plan_goal, validate
+from recovery import resume_plan
 from scion_agents import Pool
 
 
@@ -95,6 +96,54 @@ print('{{"usage":{{"input_tokens":42}},"total_cost_usd":0.125}}')
             any(t["state"] == "running" for t in self.pool.coordinator.board()["tasks"])
         )
         return status
+
+    def test_retry_only_clean_failure(self):
+        self.config["retries"] = 1
+        self.config["workers"]["a"] = script("""from pathlib import Path
+import sys
+marker=Path("../attempt")
+print('{"usage":{"input_tokens":8}}')
+if not marker.exists():
+    marker.touch()
+    sys.exit(1)
+Path("a").write_text("a")
+""")
+        task_result = self.runner.execute([task("a")], "HEAD", "retry")["tasks"]["a"]
+        self.assertEqual(len(task_result["attempts"]), 2)
+        self.assertEqual(task_result["usage"]["input_tokens"], 16)
+
+    def test_partial_failure_is_not_retried(self):
+        self.config["retries"] = 2
+        self.config["workers"]["a"] = script(
+            "open('a','w').write('a'); raise SystemExit(2)"
+        )
+        self.assertEqual(len(self.assert_rejected()["tasks"]["a"]["attempts"]), 1)
+
+    def test_resume_reuses_only_verified_work(self):
+        self.config["workers"]["b"] = script("open('b','w').write('b')")
+        gate = self.base / "gate"
+        self.config["checks"].append(
+            [
+                sys.executable,
+                "-c",
+                f"from pathlib import Path; assert not Path('b').exists() or Path({str(gate)!r}).exists()",
+            ]
+        )
+        result = self.assert_rejected([task("a"), task("b", ["a"])])
+        self.assertEqual(result["tested_order"], ["a"])
+        with self.assertRaises(ValueError):
+            resume_plan(self.pool.root, self.repo, dict(self.config, retries=1))
+        remaining, base = resume_plan(self.pool.root, self.repo, self.config)
+        self.assertEqual(remaining, [task("b")])
+        self.assertEqual(base, git(self.repo, "rev-parse", result["checkpoint_ref"]))
+        gate.touch()
+        pool = Pool(self.repo, self.base / "new")
+        resumed = Orchestrator(pool, self.config, 2, 10).execute(
+            remaining, base, "resumed"
+        )
+        self.assertEqual(resumed["tested_order"], ["b"])
+        self.assertEqual(git(self.repo, "show", "agents/resumed:a"), "a")
+        self.assertEqual(git(self.repo, "show", "agents/resumed:b"), "b")
 
     def test_out_of_scope(self):
         self.config["workers"]["a"] = script("open('bad','w').write('bad')")
